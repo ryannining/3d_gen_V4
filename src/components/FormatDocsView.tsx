@@ -42,13 +42,50 @@ const PRIMITIVE_ROWS = [
   { kind: 'cone', params: 'x0..z1, r, radialSegs', desc: 'Ujung tudung, telinga runcing, taring, tanduk, paruh, dan cakar tajam.' },
   { kind: 'taperedBox', params: 'cx, y0, cz, wBot, dBot, wTop, dTop, h', desc: 'Baju zirah menyempit, menara, atau bagian kendaraan low-poly.' },
   { kind: 'box / extrude / frond', params: 'contour / arch / rotX..Z', desc: 'Detail mekanis presisi, kontur sirip/sayap, serta daun/vegetasi melengkung.' },
+  { kind: 'svgSweep', params: 'profileId, pathPoints:[{x,y,z,scale,twist}] / pathSketchId', desc: 'Tanduk spiral melengkung, ekor, taring, pedang melengkung dengan scale & twist tiap titik.' },
+  { kind: 'svgExtrude', params: 'sketchId, axis, depth, bevel, taper, holes', desc: 'Sayap, perisai, jambul helm, dan panel datar dari kontur SVG 2D (mendukung lubang).' },
+  { kind: 'svgRevolve', params: 'sketchId, axis, radialSegs, phiStart, phiLength', desc: 'Helm, pelindung bahu, kubah, dan bentuk putar dari kurva profil SVG 2D.' },
+  { kind: 'mirror / copy / array', params: 'sourceId, axis, transform, mode:linear|radial, count', desc: 'Simetri kiri-kanan otomatis (flip normal & bone), duplikasi ID/grup, serta pola duri/bulu.' },
 ];
 
-export default function FormatDocsView() {
-  const [copied, setCopied] = useState<'post' | 'loader' | null>(null);
+const V4_SVG_CAD_SNIPPET = `// Contoh Hybrid SVG-CAD: Tanduk Spiral (svgSweep + scale/twist per titik) & Simetri (mirror X)
+{
+  "sketches": [
+    {
+      "id": "horn_section",
+      "kind": "path",
+      "closed": true,
+      "d": "M 0.036 0 L 0.02 0.028 L -0.024 0.024 L -0.038 0 L -0.024 -0.024 L 0.02 -0.028 Z"
+    }
+  ],
+  "primitives": [
+    {
+      "kind": "svgSweep",
+      "id": "horn_left",
+      "part": "head",
+      "profileId": "horn_section",
+      "pathPoints": [
+        { "x": -0.12, "y": 1.20, "z": 0.02, "scale": 1.15, "twist": 0.0 },
+        { "x": -0.31, "y": 1.37, "z": -0.01, "scale": 0.65, "twist": 0.95 },
+        { "x": -0.22, "y": 1.66, "z": 0.05, "scale": 0.04, "twist": 2.55 }
+      ],
+      "color": "#D4A559"
+    },
+    { "kind": "mirror", "sourceId": "horn_left", "axis": "x", "part": "head", "color": "#D4A559" }
+  ]
+}`;
 
-  const handleCopySnippet = async (which: 'post' | 'loader') => {
-    await navigator.clipboard.writeText(which === 'post' ? V4_NORMAL_POST_SNIPPET : V4_LOADER_SNIPPET);
+export default function FormatDocsView() {
+  const [copied, setCopied] = useState<'post' | 'loader' | 'svgcad' | null>(null);
+
+  const handleCopySnippet = async (which: 'post' | 'loader' | 'svgcad') => {
+    const text =
+      which === 'post'
+        ? V4_NORMAL_POST_SNIPPET
+        : which === 'svgcad'
+          ? V4_SVG_CAD_SNIPPET
+          : V4_LOADER_SNIPPET;
+    await navigator.clipboard.writeText(text);
     setCopied(which);
     setTimeout(() => setCopied(null), 1600);
   };
@@ -108,7 +145,7 @@ export default function FormatDocsView() {
         {/* 2. Primitive Schema */}
         <section className="space-y-4">
           <h2 className="text-lg font-semibold text-[#F8FAFC]">
-            02. Daftar 10 Primitif Gouraud Mars Poly V4 (Kompatibel V3)
+            02. Daftar Primitif Gouraud &amp; Operasi SVG-CAD Hybrid
           </h2>
           <div className="overflow-x-auto bg-[#13161C] border border-[#222834] rounded-xl">
             <table className="w-full text-left text-xs">
@@ -151,6 +188,15 @@ export default function FormatDocsView() {
               <code className="font-mono-tabular text-[#D5DDE8]">
                 emissive: true, emissiveAnim: &#123; mode: "blink"|"pulse"|"flicker"|"strobe"|"wave"|"steady", freq, phase, min, max &#125;
               </code>
+            </p>
+            <p>
+              Animasi Kustom AI:{' '}
+              <code className="font-mono-tabular text-[#D5DDE8]">
+                customAnimations: [&#123; id, label, duration, loop, keyframes: [&#123; t, rootPos, rootRot, parts &#125;] &#125;]
+              </code>{' '}
+              — klip keyframe yang dibuat lewat mode <strong className="text-[#F8FAFC]">Animasi AI</strong> tersimpan di{' '}
+              <code className="font-mono-tabular text-[#E59A3C]">.mars-v4.json</code> dan otomatis di-bake menjadi{' '}
+              <code className="font-mono-tabular text-[#D5DDE8]">THREE.AnimationClip</code> saat ekspor <code className="font-mono-tabular text-[#E59A3C]">.glb</code>.
             </p>
           </div>
         </section>
@@ -252,6 +298,30 @@ export default function FormatDocsView() {
           </div>
           <pre className="bg-[#13161C] border border-[#222834] rounded-xl p-4 overflow-x-auto font-mono-tabular text-xs leading-relaxed text-[#CBD5E1]">
             {V4_LOADER_SNIPPET}
+          </pre>
+        </section>
+
+        {/* 6. Parametric SVG-CAD Hybrid Snippet */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-semibold text-[#F8FAFC]">
+              06. Contoh Parametric SVG-CAD (Sweep Tanduk + Mirror X)
+            </h2>
+            <button
+              type="button"
+              onClick={() => handleCopySnippet('svgcad')}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#D5DDE8] bg-[#161A22] hover:bg-[#1E2430] border border-[#272F3E] rounded-lg transition-colors cursor-pointer"
+            >
+              {copied === 'svgcad' ? (
+                <Check className="w-3.5 h-3.5 text-[#34D399]" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copied === 'svgcad' ? 'Tersalin' : 'Salin Kode'}
+            </button>
+          </div>
+          <pre className="bg-[#13161C] border border-[#222834] rounded-xl p-4 overflow-x-auto font-mono-tabular text-xs leading-relaxed text-[#CBD5E1]">
+            {V4_SVG_CAD_SNIPPET}
           </pre>
         </section>
       </div>

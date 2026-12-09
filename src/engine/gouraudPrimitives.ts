@@ -180,9 +180,30 @@ const KIND_ALIASES: Record<string, MarsPrimitive['kind']> = {
   leaf: 'frond',
   blade: 'frond',
   thatch: 'frond',
+  svgextrude: 'svgExtrude',
+  svg_extrude: 'svgExtrude',
+  svgsweep: 'svgSweep',
+  svg_sweep: 'svgSweep',
+  sweep: 'svgSweep',
+  svgrevolve: 'svgRevolve',
+  svg_revolve: 'svgRevolve',
+  copy: 'copy',
+  clone: 'copy',
+  instance: 'copy',
+  mirror: 'mirror',
+  reflect: 'mirror',
+  symmetry: 'mirror',
+  array: 'array',
+  repeat: 'array',
+  pattern: 'array',
 };
 
-const DEFAULT_FLAT_KINDS = new Set<MarsPrimitive['kind']>(['box', 'taperedBox', 'extrude']);
+const DEFAULT_FLAT_KINDS = new Set<MarsPrimitive['kind']>([
+  'box',
+  'taperedBox',
+  'extrude',
+  'svgExtrude',
+]);
 
 /**
  * Determines whether a primitive renders with crisp flat face lighting or smooth Gouraud normals.
@@ -223,6 +244,8 @@ export function normalizeMarsPrimitive(raw: unknown, fallbackPart = 'base'): Mar
 
   const part =
     typeof p.part === 'string' && p.part.trim() ? p.part.trim() : fallbackPart;
+  const id = typeof p.id === 'string' && p.id.trim() ? p.id.trim() : undefined;
+  const groupId = typeof p.groupId === 'string' && p.groupId.trim() ? p.groupId.trim() : undefined;
   const color = safeColorString(p.color, '#94A3B8');
   const topColor = safeOptionalColor(p.topColor);
   const botColor = safeOptionalColor(p.botColor);
@@ -231,7 +254,27 @@ export function normalizeMarsPrimitive(raw: unknown, fallbackPart = 'base'): Mar
   const emissiveAnim = sanitizeEmissiveAnim(p.emissiveAnim);
   const rot = extractRot(p);
 
+  let transform: MarsPrimitive['transform'];
+  if (p.transform && typeof p.transform === 'object' && !Array.isArray(p.transform)) {
+    const tr = p.transform as Record<string, unknown>;
+    const tOut: NonNullable<MarsPrimitive['transform']> = {};
+    if (Array.isArray(tr.pos) && tr.pos.length >= 3) {
+      tOut.pos = [num(tr.pos[0], 0), num(tr.pos[1], 0), num(tr.pos[2], 0)];
+    }
+    if (Array.isArray(tr.rot) && tr.rot.length >= 3) {
+      tOut.rot = [num(tr.rot[0], 0), num(tr.rot[1], 0), num(tr.rot[2], 0)];
+    }
+    if (typeof tr.scale === 'number' && Number.isFinite(tr.scale)) {
+      tOut.scale = tr.scale;
+    } else if (Array.isArray(tr.scale) && tr.scale.length >= 3) {
+      tOut.scale = [num(tr.scale[0], 1), num(tr.scale[1], 1), num(tr.scale[2], 1)];
+    }
+    if (tOut.pos || tOut.rot || tOut.scale !== undefined) transform = tOut;
+  }
+
   const base = {
+    ...(id ? { id } : {}),
+    ...(groupId ? { groupId } : {}),
     part,
     color,
     ...(topColor ? { topColor } : {}),
@@ -240,6 +283,7 @@ export function normalizeMarsPrimitive(raw: unknown, fallbackPart = 'base'): Mar
     ...(emissive ? { emissive: true } : {}),
     ...(emissiveAnim ? { emissiveAnim } : {}),
     ...rot,
+    ...(transform ? { transform } : {}),
   };
 
   switch (kind) {
@@ -606,6 +650,224 @@ export function normalizeMarsPrimitive(raw: unknown, fallbackPart = 'base'): Mar
         arch,
       };
     }
+
+    case 'svgExtrude': {
+      const sketchId =
+        typeof p.sketchId === 'string'
+          ? p.sketchId.trim()
+          : typeof p.profileId === 'string'
+            ? p.profileId.trim()
+            : '';
+      const axis = p.axis === 'x' || p.axis === 'y' || p.axis === 'z' ? p.axis : 'z';
+      const [cx, cy, cz] = extractVec3(p, ['cx', 'cy', 'cz'], ['center'], [0, 0, 0]);
+      return {
+        ...base,
+        kind: 'svgExtrude',
+        sketchId,
+        axis,
+        cx,
+        cy,
+        cz,
+        depth: Math.max(0.004, Math.abs(num(p.depth ?? p.d ?? p.thickness, 0.04))),
+        bevel: Math.max(0, num(p.bevel, 0)),
+        taper: optNum(p.taper),
+      };
+    }
+
+    case 'svgSweep': {
+      const profileId =
+        typeof p.profileId === 'string' && p.profileId.trim()
+          ? p.profileId.trim()
+          : typeof p.sketchId === 'string' && p.sketchId.trim()
+            ? p.sketchId.trim()
+            : undefined;
+      const pathSketchId =
+        typeof p.pathSketchId === 'string' && p.pathSketchId.trim()
+          ? p.pathSketchId.trim()
+          : undefined;
+      const pathPlane =
+        p.pathPlane === 'yz' || p.pathPlane === 'xz' || p.pathPlane === 'xy' ? p.pathPlane : 'xy';
+      const rawPts = Array.isArray(p.pathPoints ?? p.points)
+        ? ((p.pathPoints ?? p.points) as unknown[])
+        : [];
+      const pathPoints = rawPts
+        .map((pt) => {
+          if (Array.isArray(pt) && pt.length >= 3) {
+            return {
+              x: num(pt[0], 0),
+              y: num(pt[1], 0),
+              z: num(pt[2], 0),
+              scale: pt.length >= 4 ? num(pt[3], 1) : 1,
+            };
+          }
+          if (pt && typeof pt === 'object') {
+            const o = pt as Record<string, unknown>;
+            const sc = optNum(o.scale ?? o.r);
+            return {
+              x: num(o.x, 0),
+              y: num(o.y, 0),
+              z: num(o.z, 0),
+              ...(sc !== undefined ? { scale: sc } : {}),
+              ...(optNum(o.sx ?? o.rx) !== undefined ? { sx: optNum(o.sx ?? o.rx) } : {}),
+              ...(optNum(o.sy ?? o.ry ?? o.rz) !== undefined
+                ? { sy: optNum(o.sy ?? o.ry ?? o.rz) }
+                : {}),
+              ...(optNum(o.twist) !== undefined ? { twist: optNum(o.twist) } : {}),
+            };
+          }
+          return null;
+        })
+        .filter((v): v is NonNullable<typeof v> => v !== null);
+
+      const scaleStops = Array.isArray(p.scaleStops)
+        ? p.scaleStops
+            .filter((st): st is Record<string, unknown> => Boolean(st && typeof st === 'object'))
+            .map((st) => ({
+              t: THREE.MathUtils.clamp(num(st.t, 0), 0, 1),
+              ...(optNum(st.scale) !== undefined ? { scale: optNum(st.scale) } : {}),
+              ...(optNum(st.sx) !== undefined ? { sx: optNum(st.sx) } : {}),
+              ...(optNum(st.sy) !== undefined ? { sy: optNum(st.sy) } : {}),
+              ...(optNum(st.twist) !== undefined ? { twist: optNum(st.twist) } : {}),
+            }))
+        : undefined;
+
+      return {
+        ...base,
+        kind: 'svgSweep',
+        ...(profileId ? { profileId } : {}),
+        ...(optNum(p.profileScale) !== undefined ? { profileScale: optNum(p.profileScale) } : {}),
+        ...(pathPoints.length >= 2 ? { pathPoints } : {}),
+        ...(pathSketchId ? { pathSketchId } : {}),
+        pathPlane,
+        ...(scaleStops && scaleStops.length > 0 ? { scaleStops } : {}),
+        smooth: p.smooth !== false,
+        subdivisions: optNum(p.subdivisions ?? p.steps),
+        capStart: p.capStart !== false,
+        capEnd: p.capEnd !== false,
+      };
+    }
+
+    case 'svgRevolve': {
+      const sketchId =
+        typeof p.sketchId === 'string'
+          ? p.sketchId.trim()
+          : typeof p.profileId === 'string'
+            ? p.profileId.trim()
+            : '';
+      const axis = p.axis === 'x' || p.axis === 'y' || p.axis === 'z' ? p.axis : 'y';
+      const [cx, cy, cz] = extractVec3(p, ['cx', 'cy', 'cz'], ['center'], [0, 0, 0]);
+      return {
+        ...base,
+        kind: 'svgRevolve',
+        sketchId,
+        axis,
+        cx,
+        cy,
+        cz,
+        radialSegs: optNum(p.radialSegs ?? p.segs),
+        phiStart: optNum(p.phiStart),
+        phiLength: optNum(p.phiLength),
+        capStart: p.capStart !== false,
+        capEnd: p.capEnd !== false,
+      };
+    }
+
+    case 'copy': {
+      const sourceId = Array.isArray(p.sourceId)
+        ? p.sourceId.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : typeof p.sourceId === 'string'
+          ? p.sourceId.trim()
+          : typeof p.targetId === 'string'
+            ? p.targetId.trim()
+            : '';
+      const partMap =
+        p.partMap && typeof p.partMap === 'object' && !Array.isArray(p.partMap)
+          ? (p.partMap as Record<string, string>)
+          : undefined;
+      return {
+        ...base,
+        kind: 'copy',
+        sourceId,
+        ...(typeof p.newPart === 'string' && p.newPart.trim() ? { newPart: p.newPart.trim() } : {}),
+        ...(partMap ? { partMap } : {}),
+        ...(p.recolor === true ? { recolor: true } : {}),
+      };
+    }
+
+    case 'mirror': {
+      const sourceId = Array.isArray(p.sourceId)
+        ? p.sourceId.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : typeof p.sourceId === 'string'
+          ? p.sourceId.trim()
+          : typeof p.targetId === 'string'
+            ? p.targetId.trim()
+            : '';
+      const axis = p.axis === 'y' || p.axis === 'z' ? p.axis : 'x';
+      const partMap =
+        p.partMap && typeof p.partMap === 'object' && !Array.isArray(p.partMap)
+          ? (p.partMap as Record<string, string>)
+          : undefined;
+      return {
+        ...base,
+        kind: 'mirror',
+        sourceId,
+        axis,
+        offset: num(p.offset, 0),
+        ...(typeof p.newPart === 'string' && p.newPart.trim() ? { newPart: p.newPart.trim() } : {}),
+        ...(partMap ? { partMap } : {}),
+        autoFlipPartSide: p.autoFlipPartSide !== false,
+        ...(p.recolor === true ? { recolor: true } : {}),
+      };
+    }
+
+    case 'array': {
+      const sourceId = Array.isArray(p.sourceId)
+        ? p.sourceId.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : typeof p.sourceId === 'string'
+          ? p.sourceId.trim()
+          : typeof p.targetId === 'string'
+            ? p.targetId.trim()
+            : '';
+      const mode = p.mode === 'radial' ? 'radial' : 'linear';
+      const count = THREE.MathUtils.clamp(Math.round(num(p.count, 3)), 1, 32);
+      const axis = p.axis === 'x' || p.axis === 'z' ? p.axis : 'y';
+      const stepPos: [number, number, number] | undefined =
+        Array.isArray(p.stepPos) && p.stepPos.length >= 3
+          ? [num(p.stepPos[0], 0), num(p.stepPos[1], 0), num(p.stepPos[2], 0)]
+          : undefined;
+      const stepRot: [number, number, number] | undefined =
+        Array.isArray(p.stepRot) && p.stepRot.length >= 3
+          ? [num(p.stepRot[0], 0), num(p.stepRot[1], 0), num(p.stepRot[2], 0)]
+          : undefined;
+      const stepScale: number | [number, number, number] | undefined =
+        typeof p.stepScale === 'number' && Number.isFinite(p.stepScale)
+          ? p.stepScale
+          : Array.isArray(p.stepScale) && p.stepScale.length >= 3
+            ? [num(p.stepScale[0], 1), num(p.stepScale[1], 1), num(p.stepScale[2], 1)]
+            : undefined;
+      const center: [number, number, number] | undefined =
+        Array.isArray(p.center) && p.center.length >= 3
+          ? [num(p.center[0], 0), num(p.center[1], 0), num(p.center[2], 0)]
+          : undefined;
+      return {
+        ...base,
+        kind: 'array',
+        sourceId,
+        mode,
+        count,
+        ...(p.includeOriginal === true ? { includeOriginal: true } : {}),
+        ...(stepPos ? { stepPos } : {}),
+        ...(stepRot ? { stepRot } : {}),
+        ...(stepScale !== undefined ? { stepScale } : {}),
+        axis,
+        ...(center ? { center } : {}),
+        ...(optNum(p.radius) !== undefined ? { radius: optNum(p.radius) } : {}),
+        ...(optNum(p.angleSpan) !== undefined ? { angleSpan: optNum(p.angleSpan) } : {}),
+        alignTangent: p.alignTangent !== false,
+        ...(typeof p.newPart === 'string' && p.newPart.trim() ? { newPart: p.newPart.trim() } : {}),
+        ...(p.recolor === true ? { recolor: true } : {}),
+      };
+    }
   }
 }
 
@@ -613,7 +875,7 @@ export function normalizeMarsPrimitive(raw: unknown, fallbackPart = 'base'): Mar
  * Scrubs any non-finite vertex position, normal, or color from a BufferGeometry
  * so Three.js computeBoundingBox/computeBoundingSphere and WebGL never throw NaN errors.
  */
-function sanitizeBufferGeometry(geo: THREE.BufferGeometry): THREE.BufferGeometry {
+export function sanitizeBufferGeometry(geo: THREE.BufferGeometry): THREE.BufferGeometry {
   const pos = geo.attributes.position;
   if (pos) {
     let fixed = false;

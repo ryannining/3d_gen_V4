@@ -289,33 +289,56 @@ Return ONLY ONE raw JSON object with this exact envelope (no markdown fences):
     "occluder": false,
     "descriptionId": "Deskripsi singkat Indonesia",
     "descriptionEn": "Short English description",
-    "primitives": [ ... 20 to 42 sculpted primitives ... ]
+    "sketches": [ ... optional named 2D SVG sketches for svgSweep / svgExtrude / svgRevolve ... ],
+    "primitives": [ ... 14 to 42 sculpted Mars V4 + SVG-CAD primitives & copy/mirror/array ops ... ]
   }
 }
 
 === MULTI-ANGLE REFERENCE IMAGE RULE ===
 If reference image(s) show multiple turnaround angles side-by-side, ALWAYS fuse them into ONE SINGLE centered 3D object facing +Z.
 
+=== PARAMETRIC SVG-CAD HYBRID SYSTEM (STRONGLY RECOMMENDED FOR HORNS, WINGS, BLADES, HELMS, SYMMETRY) ===
+You can combine reusable 2D SVG sketches ("sketches[]") with 3D CAD operations AND Copy/Mirror/Array modifiers right alongside the 10 classic primitives!
+1. "sketches": Array of named 2D SVG profiles/paths in meters (around 0,0):
+   - { "id": "horn_sec", "kind": "path", "closed": true, "d": "M 0.03 0 L 0.015 0.025 L -0.02 0.02 L -0.03 0 L -0.02 -0.02 L 0.015 -0.025 Z" }
+   - { "id": "wing_silhouette", "kind": "path", "closed": true, "curveSegs": 6, "d": "M 0 0 C 0.14 0.14 0.34 0.25 0.56 0.34 ... Z", "holes": ["M 0.14 0.04 L 0.30 0.12 L 0.24 0.02 Z"] }
+   - Also supports kind: "circle" ({r}), "ellipse" ({rx,ry}), "rect" ({w,h,cornerRadius?}), "polygon" / "polyline" ({points:[[x,y],...]}).
+2. 3D SVG-CAD Generative Primitives (every primitive may declare "id", "groupId", and "transform": { pos?, rot?, scale? }):
+   - "svgSweep" (BEST for curved horns, tusks, tails, curved swords, tentacles, pipes — sweeps a 2D SVG profile along a 3D spline with per-point scale & twist!):
+     { kind:"svgSweep", id:"horn_left", part:"head", shading:"smooth", profileId:"horn_sec", smooth:true, subdivisions:14, pathPoints:[{x:-0.12,y:1.20,z:0.02,scale:1.1,twist:0}, {x:-0.26,y:1.36,z:-0.02,scale:0.65,twist:0.9}, {x:-0.22,y:1.58,z:0.05,scale:0.05,twist:2.1}], color, topColor, botColor }
+     (Or use pathSketchId + pathPlane:"xy"|"yz"|"xz" + scaleStops:[{t:0,scale:1},{t:1,scale:0.05}]).
+   - "svgExtrude" (BEST for wings, shields, blades, crests, fins, flat architectural facades with optional cutout holes):
+     { kind:"svgExtrude", id:"wing_left", part:"backpack", shading:"flat", sketchId:"wing_silhouette", axis:"z", cx:-0.1, cy:0.9, cz:-0.16, depth:0.022, bevel:0.004, taper:0.8, transform:{rot:[0,2.75,0]}, color, topColor, botColor }
+   - "svgRevolve" (BEST for helmets, domes, goblets, pauldrons, vases — revolves 2D SVG profile X=radius, Y=height around Y/X/Z):
+     { kind:"svgRevolve", id:"helm_dome", part:"head", shading:"smooth", sketchId:"helm_profile", axis:"y", cx:0, cy:1.02, cz:0, radialSegs:12, phiStart:0, phiLength:6.283, color, topColor, botColor }
+3. Parametric Modifiers (ALWAYS use these to guarantee 100% symmetry and save tokens!):
+   - "mirror": { kind:"mirror", sourceId:"horn_left" | ["id1","id2"] | "group_id", axis:"x"|"y"|"z", offset?:0, autoFlipPartSide:true, newPart?, part, color }
+     * Mirrors geometry AND automatically flips triangle winding + remaps left* <-> right* bone names (e.g. leftUpperArm -> rightUpperArm, leftWing -> rightWing)!
+   - "copy": { kind:"copy", sourceId:"...", transform:{pos:[x,y,z], rot:[rx,ry,rz], scale?:1}, newPart?, recolor?:false, part, color }
+   - "array": { kind:"array", sourceId:"...", mode:"linear"|"radial", count:4, stepPos?:[dx,dy,dz], stepRot?:[rx,ry,rz], stepScale?:0.88, axis?:"y", center?:[x,y,z], radius?:0, angleSpan?:6.283, part, color }
+
 === MARS POLY V4 ARTISTIC, SHADING & JOINT NORMAL BLEND RULES ===
-- Our Mars V4 engine supports per-primitive surface lighting via "shading": "smooth" | "flat":
-  * Set "shading": "flat" on crisp faceted/hard-surface geometry: boxes, wooden/bamboo walls, planks, flat/faceted roofs, stairs, doors, windows, crates, crystals, angular rocks, and sharp panels (their lighting stays 100% crisp flat and is NEVER smoothed).
-  * Set "shading": "smooth" on curved/organic geometry: bodies, limbs, rounded bamboo poles, heads, tails, curved hoses, smooth armor bevels, and cylindrical/lathe forms.
-- Our Mars V4 engine automatically runs Joint Normal Blending across connected parent <-> child smooth bones (e.g., upperArm <-> forearm, spine <-> torso, thigh <-> shin, tail1 <-> tail2).
+- CRITICAL AXIS RULE (NEVER USE "lathe" OR "svgRevolve" FOR TAILS, HORNS, NECKS, OR TENTACLES!):
+  * "lathe" and "svgRevolve" ALWAYS revolve 360° symmetrically around the vertical Y axis centered at (cx, cz): x = cx + cos(a)*rx, z = cz + sin(a)*rz. If you put big "rz" on a tail "lathe", it shoots BOTH forward (+Z through the belly) AND backward (-Z) like a double-ended pancake!
+  * Use "lathe" / "svgRevolve" ONLY for vertically upright symmetrical parts (torsos, helmets, domes, urns, barrels, tree canopies).
+  * ALWAYS use "svgSweep" ("pathPoints") or "tube" ("points") with explicit [x, y, z] spine coordinates for tails (extending backward toward -Z, e.g. z = -0.25 -> -0.7 -> -1.2), curved horns, necks, tusks, and tentacles!
+- Per-primitive surface lighting via "shading": "smooth" | "flat":
+  * Set "shading": "flat" on crisp faceted/hard-surface geometry: boxes, wooden/bamboo walls, planks, flat/faceted roofs, svgExtrude wings/shields/fins, crates, crystals, angular rocks, sharp panels.
+  * Set "shading": "smooth" on curved/organic geometry: bodies, limbs, heads, tails, svgSweep horns/tails, svgRevolve helmets/domes, cylindrical/lathe forms.
 - ALWAYS overlap connected joint endpoints cleanly by 0.01–0.03m so joints bend cleanly with ZERO visible gaps and silky normal continuity!
-- Use "lathe" for sculpted jackets/torsos/waists/necks/robes/pots, "tube" for curved tails/straps/horns/antennae/hoses, "beveledBox" for crisp armor/boots/backpacks/panels/buckles, "cylinder" for limbs/bamboo poles/pillars, "ellipsoid" for heads/shoulders/muscles/joints, "taperedBox" for sloped/pyramid roofs & architectural bases, and "cone" for sharp ears/claws/tusks/beaks/conical roofs.
 - Every primitive MUST include "color", "topColor" (sunlit highlight), "botColor" (shaded underside), and "shading": "flat"|"smooth".
 - Keep silhouettes grounded (lowest foot/paw/boot/floor bottom near Y = 0.0) and crisp low-poly counts: radialSegs 6..12, heightRings 4..7.
-- STRICT numeric schema — EVERY required numeric coordinate MUST be a finite number (never omit fields):
-  1. "ellipsoid": {kind, part, shading:"smooth"|"flat", cx, cy, cz, rx, ry, rz, radialSegs, heightRings, color, topColor, botColor}
-  2. "cylinder": {kind, part, shading:"smooth"|"flat", x0, y0, z0, x1, y1, z1, rBot, rTop, radialSegs, color, topColor, botColor}
-  3. "cone": {kind, part, shading:"smooth"|"flat", x0, y0, z0, x1, y1, z1, r, radialSegs, color, topColor, botColor}
-  4. "tube": {kind, part, shading:"smooth"|"flat", smooth:true, subdivisions:8, radialSegs:6, points:[{x,y,z,rx,rz},...], color, topColor, botColor}
-  5. "lathe": {kind, part, shading:"smooth"|"flat", cx, cz, radialSegs:10, rings:[{y,rx,rz},...], color, topColor, botColor}
-  6. "beveledBox": {kind, part, shading:"smooth"|"flat", cx, cy, cz, sx, sy, sz, bevel, color, topColor, botColor}
-  7. "taperedBox": {kind, part, shading:"flat"|"smooth", cx, y0, cz, wBot, dBot, wTop, dTop, h, color, topColor, botColor}
-  8. "box": {kind, part, shading:"flat"|"smooth", cx, cy, cz, sx, sy, sz, rotX?, rotY?, rotZ?, color, topColor, botColor}
-  9. "extrude": {kind, part, shading:"flat"|"smooth", axis:"x"|"y"|"z", cx, cy, cz, depth, bevel, contour:[[u,v],...], color, topColor, botColor}
-  10. "frond": {kind, part, shading:"smooth"|"flat", x0, y0, z0, dirX, dirZ, length, width, arch, color, topColor, botColor}
+- Classic 10 Mars V4 primitives (also available alongside SVG-CAD):
+  1. "ellipsoid": {kind, id?, groupId?, part, shading, cx, cy, cz, rx, ry, rz, radialSegs, heightRings, color, topColor, botColor}
+  2. "cylinder": {kind, id?, groupId?, part, shading, x0, y0, z0, x1, y1, z1, rBot, rTop, radialSegs, color, topColor, botColor}
+  3. "cone": {kind, id?, groupId?, part, shading, x0, y0, z0, x1, y1, z1, r, radialSegs, color, topColor, botColor}
+  4. "tube": {kind, id?, groupId?, part, shading, smooth:true, subdivisions:8, radialSegs:6, points:[{x,y,z,rx,rz},...], color, topColor, botColor} (Use for tails along -Z, necks, curved limbs)
+  5. "lathe": {kind, id?, groupId?, part, shading, cx, cz, radialSegs:10, rings:[{y,rx,rz},...], color, topColor, botColor} (STRICTLY vertical Y-stacked upright shells only — NEVER for horizontal tails!)
+  6. "beveledBox": {kind, id?, groupId?, part, shading, cx, cy, cz, sx, sy, sz, bevel, color, topColor, botColor}
+  7. "taperedBox": {kind, id?, groupId?, part, shading, cx, y0, cz, wBot, dBot, wTop, dTop, h, color, topColor, botColor}
+  8. "box": {kind, id?, groupId?, part, shading, cx, cy, cz, sx, sy, sz, rotX?, rotY?, rotZ?, color, topColor, botColor}
+  9. "extrude": {kind, id?, groupId?, part, shading, axis:"x"|"y"|"z", cx, cy, cz, depth, bevel, contour:[[u,v],...], color, topColor, botColor}
+  10. "frond": {kind, id?, groupId?, part, shading, x0, y0, z0, dirX, dirZ, length, width, arch, color, topColor, botColor}
 - Any glowing eye/visor/crystal/beacon/lantern can include "emissive": true and "emissiveAnim": { "mode": "blink"|"pulse"|"flicker"|"strobe"|"wave"|"steady", "freq": 2.0, "phase": 0, "min": 0.08, "max": 2.0 }.
 
 ${ARTICULATED_TAXONOMY_GUIDE}
@@ -379,6 +402,20 @@ function sanitizeServerPrimitive(
     tube: 'tube',
     extrude: 'extrude',
     frond: 'frond',
+    svgextrude: 'svgExtrude',
+    svg_extrude: 'svgExtrude',
+    svgsweep: 'svgSweep',
+    svg_sweep: 'svgSweep',
+    sweep: 'svgSweep',
+    svgrevolve: 'svgRevolve',
+    svg_revolve: 'svgRevolve',
+    revolve: 'svgRevolve',
+    copy: 'copy',
+    clone: 'copy',
+    mirror: 'mirror',
+    reflect: 'mirror',
+    array: 'array',
+    repeat: 'array',
   };
   const kind = aliasMap[rawKind] ?? (rawKind ? 'box' : '');
   if (!kind) return null;
@@ -386,7 +423,8 @@ function sanitizeServerPrimitive(
   const part = typeof p.part === 'string' && p.part.trim() ? p.part.trim() : fallbackPart;
   const color = typeof p.color === 'string' && p.color.trim() ? p.color.trim() : '#94A3B8';
   const rawShading = typeof p.shading === 'string' ? p.shading.trim().toLowerCase() : '';
-  const defaultFlat = kind === 'box' || kind === 'taperedBox' || kind === 'extrude';
+  const defaultFlat =
+    kind === 'box' || kind === 'taperedBox' || kind === 'extrude' || kind === 'svgExtrude';
   const shading =
     rawShading === 'flat' || p.flatShading === true
       ? 'flat'
@@ -398,6 +436,10 @@ function sanitizeServerPrimitive(
 
   const base: Record<string, unknown> = {
     kind,
+    ...(typeof p.id === 'string' && p.id.trim() ? { id: p.id.trim().slice(0, 48) } : {}),
+    ...(typeof p.groupId === 'string' && p.groupId.trim()
+      ? { groupId: p.groupId.trim().slice(0, 48) }
+      : {}),
     part,
     shading,
     color,
@@ -408,6 +450,9 @@ function sanitizeServerPrimitive(
     ...(sOptNum(p.rotX) !== undefined ? { rotX: sOptNum(p.rotX) } : {}),
     ...(sOptNum(p.rotY) !== undefined ? { rotY: sOptNum(p.rotY) } : {}),
     ...(sOptNum(p.rotZ) !== undefined ? { rotZ: sOptNum(p.rotZ) } : {}),
+    ...(p.transform && typeof p.transform === 'object' && !Array.isArray(p.transform)
+      ? { transform: p.transform }
+      : {}),
   };
 
   if (kind === 'box' || kind === 'beveledBox') {
@@ -505,8 +550,97 @@ function sanitizeServerPrimitive(
     };
   }
 
-  // lathe, tube, extrude, frond pass through with sanitized base + client normalizer safety net
+  if (kind === 'array') {
+    const count = Math.max(1, Math.min(32, Math.round(sNum(p.count, 3))));
+    return { ...p, ...base, count };
+  }
+
+  // Guard against LLM misusing radial Y-axis `lathe` for a horizontal directional tail (`rz` mistaken for Z offset)
+  if (kind === 'lathe' && Array.isArray(p.rings) && p.rings.length >= 2) {
+    const isTailPart = /^(tail|ekor)/i.test(part) || /(tail|ekor)/i.test(String(p.id ?? ''));
+    const ringsRaw = p.rings as Array<Record<string, unknown>>;
+    const ys = ringsRaw.map((r, idx) => sNum(r?.y, idx * 0.1));
+    const rxs = ringsRaw.map((r) => Math.max(0.004, Math.abs(sNum(r?.rx ?? r?.r, 0.08))));
+    const rzs = ringsRaw.map((r) => Math.max(0.004, Math.abs(sNum(r?.rz ?? r?.rx ?? r?.r, 0.08))));
+    const ySpan = Math.max(...ys) - Math.min(...ys);
+    const maxRz = Math.max(...rzs);
+    const ratio = maxRz / Math.max(0.01, rxs[rxs.length - 1] ?? 0.08);
+    if (isTailPart && (ySpan < Math.max(0.35, maxRz * 0.45) || ratio > 2.4)) {
+      const cx = sNum(p.cx ?? p.x, 0);
+      const cz = sNum(p.cz ?? p.z, 0);
+      const pts = ringsRaw.map((_, idx) => {
+        const rad = Math.max(0.008, rxs[idx]);
+        return {
+          x: cx,
+          y: ys[idx],
+          z: Number((cz - rzs[idx]).toFixed(3)),
+          rx: rad,
+          rz: rad,
+        };
+      });
+      return {
+        ...base,
+        kind: 'tube',
+        shading: 'smooth',
+        smooth: true,
+        subdivisions: 10,
+        radialSegs: Math.max(6, Math.min(12, Math.round(sNum(p.radialSegs, 8)))),
+        points: pts,
+      };
+    }
+  }
+
+  // lathe, tube, extrude, frond, svgExtrude, svgSweep, svgRevolve, copy, mirror pass through with sanitized base + client normalizer safety net
   return { ...p, ...base };
+}
+
+function sanitizeServerSketches(rawSketches: unknown): Array<Record<string, unknown>> | undefined {
+  if (!Array.isArray(rawSketches) || rawSketches.length === 0) return undefined;
+  const allowedKinds = new Set(['path', 'circle', 'ellipse', 'rect', 'polygon', 'polyline']);
+  const out: Array<Record<string, unknown>> = [];
+  for (const item of rawSketches.slice(0, 24)) {
+    if (!item || typeof item !== 'object') continue;
+    const sk = item as Record<string, unknown>;
+    const id = typeof sk.id === 'string' ? sk.id.trim().slice(0, 48) : '';
+    if (!id) continue;
+    const rawK = typeof sk.kind === 'string' ? sk.kind.trim().toLowerCase() : 'path';
+    const kind = allowedKinds.has(rawK) ? rawK : 'path';
+    const clean: Record<string, unknown> = { id, kind };
+    if (typeof sk.label === 'string' && sk.label.trim()) {
+      clean.label = sk.label.trim().slice(0, 64);
+    }
+    if (typeof sk.d === 'string' && sk.d.trim()) {
+      clean.d = sk.d.trim().slice(0, 2000);
+    }
+    if (Array.isArray(sk.holes)) {
+      const validHoles = sk.holes
+        .filter((h): h is string => typeof h === 'string' && h.trim().length > 0)
+        .slice(0, 8)
+        .map((h) => h.trim().slice(0, 1000));
+      if (validHoles.length > 0) clean.holes = validHoles;
+    }
+    if (typeof sk.closed === 'boolean') clean.closed = sk.closed;
+    if (sOptNum(sk.cx) !== undefined) clean.cx = sOptNum(sk.cx);
+    if (sOptNum(sk.cy) !== undefined) clean.cy = sOptNum(sk.cy);
+    if (sOptNum(sk.r) !== undefined) clean.r = Math.max(0.002, Math.abs(sNum(sk.r, 0.05)));
+    if (sOptNum(sk.rx) !== undefined) clean.rx = Math.max(0.002, Math.abs(sNum(sk.rx, 0.05)));
+    if (sOptNum(sk.ry) !== undefined) clean.ry = Math.max(0.002, Math.abs(sNum(sk.ry, 0.05)));
+    if (sOptNum(sk.w) !== undefined) clean.w = Math.max(0.004, Math.abs(sNum(sk.w, 0.1)));
+    if (sOptNum(sk.h) !== undefined) clean.h = Math.max(0.004, Math.abs(sNum(sk.h, 0.1)));
+    if (sOptNum(sk.cornerRadius) !== undefined) clean.cornerRadius = Math.max(0, sNum(sk.cornerRadius, 0));
+    if (sOptNum(sk.curveSegs) !== undefined) {
+      clean.curveSegs = Math.max(2, Math.min(20, Math.round(sNum(sk.curveSegs, 6))));
+    }
+    if (Array.isArray(sk.points)) {
+      const pts = sk.points
+        .filter((pt) => Array.isArray(pt) && pt.length >= 2)
+        .slice(0, 128)
+        .map((pt) => [sNum((pt as unknown[])[0], 0), sNum((pt as unknown[])[1], 0)]);
+      if (pts.length >= 2) clean.points = pts;
+    }
+    out.push(clean);
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function sanitizeAsset(raw: Record<string, unknown>, fallbackRigKind: string): Record<string, unknown> {
@@ -536,6 +670,7 @@ function sanitizeAsset(raw: Record<string, unknown>, fallbackRigKind: string): R
   if (prims.length === 0) {
     throw new Error('Asset yang dihasilkan tidak memiliki primitive 3D.');
   }
+  const sketches = sanitizeServerSketches(raw.sketches);
   return {
     schemaVersion: 'mars-poly-v4',
     id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `ai_asset_${Date.now()}`,
@@ -557,6 +692,7 @@ function sanitizeAsset(raw: Record<string, unknown>, fallbackRigKind: string): R
       typeof raw.descriptionEn === 'string'
         ? raw.descriptionEn
         : 'AI-generated Mars Poly V4 Gouraud model.',
+    ...(sketches ? { sketches } : {}),
     primitives: prims,
   };
 }
@@ -644,6 +780,7 @@ async function startServer() {
         message,
         rigKindHint,
         currentAsset,
+        selectedPrimitive,
         history = [],
         images = [],
         providerConfig,
@@ -651,6 +788,7 @@ async function startServer() {
         message?: string;
         rigKindHint?: string;
         currentAsset?: Record<string, unknown> | null;
+        selectedPrimitive?: Record<string, unknown> | null;
         history?: Array<{ role: string; text: string }>;
         images?: Array<{ mimeType: string; data: string }>;
         providerConfig?: ProviderConfigInput;
@@ -679,18 +817,26 @@ async function startServer() {
         ? `\n[CURRENT MODEL IN VIEWPORT — modify/refine this if the user asks for edits, or create a brand new model if they request a different subject]:\n${JSON.stringify({
             nameId: currentAsset.nameId,
             rigKind: currentAsset.rigKind,
+            ...(Array.isArray(currentAsset.sketches) && currentAsset.sketches.length > 0
+              ? { sketches: currentAsset.sketches }
+              : {}),
             primitives: Array.isArray(currentAsset.primitives)
               ? currentAsset.primitives.slice(0, 42)
               : [],
           })}\n`
         : '';
 
+      const selectedBlock =
+        selectedPrimitive && typeof selectedPrimitive.primitiveIndex === 'number'
+          ? `\n[USER SELECTED PRIMITIVE IN 3D VIEWPORT]: index #${selectedPrimitive.primitiveIndex}, kind="${selectedPrimitive.kind}", part="${selectedPrimitive.part}"${selectedPrimitive.id ? `, id="${selectedPrimitive.id}"` : ''}. Prioritize fixing/modifying this primitive if the user refers to "ini" / "bagian ini".\n`
+          : '';
+
       const hintBlock =
         rigKindHint && rigKindHint !== 'auto'
           ? `\n[TARGET RIG KIND]: Strictly use rigKind="${rigKindHint}" and its multi-segment articulated part names.\n`
           : '';
 
-      const textPrompt = `${recentContext ? `[RECENT CHAT]:\n${recentContext}\n` : ''}${hintBlock}${currentContextBlock}\n[USER REQUEST]:\n${message.trim()}`;
+      const textPrompt = `${recentContext ? `[RECENT CHAT]:\n${recentContext}\n` : ''}${hintBlock}${selectedBlock}${currentContextBlock}\n[USER REQUEST]:\n${message.trim()}`;
 
       let rawText = '';
       if (useOpenAICompat) {
@@ -829,6 +975,220 @@ Return ONLY ONE raw JSON object:
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menjalankan batch generator.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  const ANIMATOR_SYSTEM_PROMPT = `You are the Master Keyframe Character & Creature Animator for "Guroud V4" (Mars Poly V4 Three.js Skeleton Engine).
+Return ONLY ONE raw JSON object with this exact envelope (no markdown fences):
+{
+  "reply": "Penjelasan singkat 1-2 kalimat dalam Bahasa Indonesia tentang animasi yang dibuat.",
+  "animation": {
+    "id": "snake_case_id",
+    "label": "Nama Pendek (1-3 kata)",
+    "duration": 1.6,
+    "loop": true,
+    "keyframes": [
+      { "t": 0.0, "rootPos": [0, 0, 0], "rootRot": [0, 0, 0], "parts": { "boneName": [rx, ry, rz] } },
+      ...
+      { "t": 1.0, "rootPos": [0, 0, 0], "rootRot": [0, 0, 0], "parts": { "boneName": [rx, ry, rz] } }
+    ]
+  }
+}
+
+=== EXACT THREE.JS RIG & ROTATION MATH (ALL ANGLES IN RADIANS, Euler XYZ) ===
+- World axes: +Y = UP (Y=0 is ground), +Z = FRONT (facing camera), -X = LEFT, +X = RIGHT.
+- rootRot = [rx, ry, rz] pivots the whole character around the GROUND (0,0,0):
+  * +rx pitches the whole body FORWARD toward the floor (+Z). Example: rootRot: [1.26, 0, 0] puts a standing biped in high plank/push-up posture with feet staying planted on the ground!
+  * -rx leans/falls BACKWARD (-Z).
+  * +ry spins left, -ry spins right; +rz tilts right, -rz tilts left.
+- rootPos = [x, y, z] moves the root in normalized height units (e.g. y = -0.32 lowers hips to sit/crouch, y = +0.35 jumps).
+- Biped bone conventions (only use bone names present in the model's AVAILABLE BONES list):
+  * leftUpperArm / rightUpperArm: -rx swings arm FORWARD/UP (-1.35 points straight forward/down to floor during push-up; -2.8 raises straight overhead), +rx swings arm backward. Outward spread: leftUpperArm uses +rz (+0.35 spreads outward), rightUpperArm uses -rz (-0.35 spreads outward).
+  * leftForearm / rightForearm: -rx bends elbow forward/inward (-0.18 nearly straight, -1.45 deeply bent).
+  * leftThigh / rightThigh: -rx raises knee forward (-1.45 = sitting), +rx extends leg back.
+  * leftShin / rightShin: +rx bends knee backward (+1.45 = sitting with shins vertical).
+  * leftFoot / rightFoot: +rx points toes down, -rx flexes toes up.
+  * spine / torso: +rx bends forward, -rx arches back; ry twists torso.
+  * neck / head: -rx looks UP (important in push-up!), +rx looks down; +ry turns left, -ry turns right.
+- Quadruped / Reptile / Bird / Insect / Serpent: follow the same right-hand rule around each bone's pivot.
+
+=== QUALITY & SEAMLESS LOOP RULES ===
+- Generate 5 to 9 rich, expressive keyframes spanning t=0.0 to t=1.0.
+- For looping animations (loop: true), the final keyframe at t=1.0 MUST match t=0.0 so the loop never snaps!
+- Keep poses grounded and readable from a 3/4 camera angle.
+- Reference example for a crisp "Push Up" on a biped:
+  * t=0.0 (arms extended plank): rootPos:[0, 0.04, -0.35], rootRot:[1.18, 0, 0], parts:{ spine:[-0.08,0,0], head:[-0.85,0,0], leftUpperArm:[-1.25,0,0.28], leftForearm:[-0.18,0,0], rightUpperArm:[-1.25,0,-0.28], rightForearm:[-0.18,0,0], leftFoot:[0.55,0,0], rightFoot:[0.55,0,0] }
+  * t=0.5 (chest lowered near floor): rootPos:[0, 0.02, -0.35], rootRot:[1.42, 0, 0], parts:{ spine:[-0.05,0,0], head:[-0.95,0,0], leftUpperArm:[-0.62,0,0.55], leftForearm:[-1.42,0,0], rightUpperArm:[-0.62,0,-0.55], rightForearm:[-1.42,0,0], leftFoot:[0.72,0,0], rightFoot:[0.72,0,0] }
+  * t=1.0 (back to t=0.0 plank).
+`;
+
+  function sanitizeVec3Tuple(raw: unknown): [number, number, number] {
+    if (!Array.isArray(raw) || raw.length < 3) return [0, 0, 0];
+    return [
+      sNum(raw[0], 0),
+      sNum(raw[1], 0),
+      sNum(raw[2], 0),
+    ];
+  }
+
+  function sanitizeCustomAnimation(raw: Record<string, unknown>): Record<string, unknown> {
+    const rawId = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : `anim_${Date.now()}`;
+    const cleanId =
+      rawId
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 32) || `anim_${Date.now().toString(36).slice(-4)}`;
+    const label =
+      typeof raw.label === 'string' && raw.label.trim()
+        ? raw.label.trim().slice(0, 28)
+        : cleanId.replace(/_/g, ' ');
+    const duration = Math.max(0.35, Math.min(10.0, sNum(raw.duration, 1.6)));
+    const loop = raw.loop !== false;
+
+    const rawKfs = Array.isArray(raw.keyframes) ? raw.keyframes : [];
+    const keyframes = rawKfs
+      .filter((k): k is Record<string, unknown> => Boolean(k && typeof k === 'object'))
+      .map((kf, idx) => {
+        const t = Math.max(
+          0,
+          Math.min(1, sNum(kf.t, rawKfs.length > 1 ? idx / (rawKfs.length - 1) : 0)),
+        );
+        const partsOut: Record<string, [number, number, number]> = {};
+        if (kf.parts && typeof kf.parts === 'object' && !Array.isArray(kf.parts)) {
+          for (const [bName, val] of Object.entries(kf.parts as Record<string, unknown>)) {
+            if (!bName || typeof bName !== 'string') continue;
+            partsOut[bName] = sanitizeVec3Tuple(val);
+          }
+        }
+        return {
+          t,
+          rootPos: sanitizeVec3Tuple(kf.rootPos),
+          rootRot: sanitizeVec3Tuple(kf.rootRot),
+          parts: partsOut,
+        };
+      })
+      .sort((a, b) => a.t - b.t);
+
+    if (keyframes.length < 2) {
+      throw new Error('AI tidak menghasilkan keyframe animasi yang cukup (minimal 2 keyframe).');
+    }
+
+    // Ensure span covers t=0 .. t=1 cleanly
+    if (keyframes[0].t > 0.001) {
+      keyframes.unshift({ ...keyframes[0], t: 0 });
+    }
+    if (keyframes[keyframes.length - 1].t < 0.999) {
+      const endKf = loop ? keyframes[0] : keyframes[keyframes.length - 1];
+      keyframes.push({ ...endKf, t: 1 });
+    }
+
+    return {
+      id: cleanId,
+      label,
+      duration,
+      loop,
+      keyframes,
+    };
+  }
+
+  /**
+   * AI Custom Keyframe Animation Generator (Default Server Gemini + OpenAI-Compatible):
+   * Generates any requested movement (push-up, sit, wave, salute, dance, etc.) for the active rig.
+   */
+  app.post('/api/chat-animate', async (req, res) => {
+    try {
+      const {
+        message,
+        asset,
+        existingAnimations = [],
+        history = [],
+        providerConfig,
+      } = req.body as {
+        message?: string;
+        asset?: {
+          id?: string;
+          nameId?: string;
+          rigKind?: string;
+          boneNames?: string[];
+        };
+        existingAnimations?: Array<{ id?: string; label?: string }>;
+        history?: Array<{ role: string; text: string }>;
+        providerConfig?: ProviderConfigInput;
+      };
+
+      if (!message || typeof message !== 'string' || !message.trim()) {
+        res.status(400).json({ error: 'Prompt animasi tidak boleh kosong.' });
+        return;
+      }
+
+      const useOpenAICompat = providerConfig?.provider === 'openai_compat';
+      if (!useOpenAICompat && !process.env.GEMINI_API_KEY) {
+        res.status(500).json({ error: 'GEMINI_API_KEY belum terkonfigurasi di server.' });
+        return;
+      }
+
+      const rigKind = typeof asset?.rigKind === 'string' ? asset.rigKind : 'biped';
+      const boneNames = Array.isArray(asset?.boneNames)
+        ? asset.boneNames.filter((b): b is string => typeof b === 'string' && b.trim().length > 0)
+        : [];
+      const recentContext = Array.isArray(history)
+        ? history
+            .slice(-4)
+            .map((h) => `${h.role === 'user' ? 'User' : 'AI'}: ${h.text}`)
+            .join('\n')
+        : '';
+
+      const existingList = Array.isArray(existingAnimations)
+        ? existingAnimations
+            .map((a) => `${a.id} (${a.label})`)
+            .filter(Boolean)
+            .join(', ')
+        : '';
+
+      const textPrompt = `${recentContext ? `[RECENT CHAT]:\n${recentContext}\n` : ''}[ACTIVE MODEL]: ${asset?.nameId || 'Karakter 3D'}
+[RIG KIND]: ${rigKind}
+[AVAILABLE BONES]: ${boneNames.length > 0 ? boneNames.join(', ') : 'pelvis, spine, torso, neck, head, leftUpperArm, leftForearm, leftHand, rightUpperArm, rightForearm, rightHand, leftThigh, leftShin, leftFoot, rightThigh, rightShin, rightFoot'}
+${existingList ? `[EXISTING CUSTOM ANIMATIONS]: ${existingList}\n` : ''}
+[ANIMATION REQUEST]:
+${message.trim()}
+
+Create a smooth, expressive keyframe animation using ONLY bone names from [AVAILABLE BONES] plus rootPos/rootRot.`;
+
+      let rawText = '';
+      if (useOpenAICompat) {
+        rawText = await callOpenAICompatible({
+          providerConfig,
+          systemInstruction: ANIMATOR_SYSTEM_PROMPT,
+          textPrompt,
+        });
+      } else {
+        const response = await ai.models.generateContent({
+          model: MODEL,
+          contents: textPrompt,
+          config: {
+            systemInstruction: ANIMATOR_SYSTEM_PROMPT,
+            responseMimeType: 'application/json',
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          },
+        });
+        rawText = response.text ?? '';
+      }
+
+      const parsed = extractJsonObject(rawText);
+      const rawAnim = (parsed.animation ?? parsed) as Record<string, unknown>;
+      const animation = sanitizeCustomAnimation(rawAnim);
+
+      res.json({
+        reply:
+          typeof parsed.reply === 'string'
+            ? parsed.reply
+            : `Animasi "${animation.label}" berhasil dibuat dan siap diputar di preview!`,
+        animation,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal membuat animasi AI.';
       res.status(500).json({ error: msg });
     }
   });

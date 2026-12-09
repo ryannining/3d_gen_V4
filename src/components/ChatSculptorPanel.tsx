@@ -7,6 +7,7 @@ import {
   ImagePlus,
   Layers,
   Loader2,
+  Play,
   RefreshCw,
   Send,
   Settings2,
@@ -25,6 +26,9 @@ export interface ChatMessageItem {
   generatedAssetName?: string;
   generatedRigKind?: RigKind;
   generatedBatchIds?: string[];
+  generatedAnimId?: string;
+  generatedAnimLabel?: string;
+  generatedAnimMeta?: string;
   error?: boolean;
 }
 
@@ -38,11 +42,15 @@ interface AttachedImage {
 interface ChatSculptorPanelProps {
   assets: MarsPolyV3Asset[];
   activeAssetId: string;
+  activeAssetRigKind: RigKind;
+  activeAnimationName: string;
   messages: ChatMessageItem[];
   isGenerating: boolean;
+  chatMode: 'sculpt' | 'animate';
   rigKindHint: RigKind | 'auto';
   providerConfig: AiProviderConfig;
   providerPanelOpen: boolean;
+  onChatModeChange: (mode: 'sculpt' | 'animate') => void;
   onProviderPanelOpenChange: (open: boolean) => void;
   onProviderConfigChange: (next: AiProviderConfig) => void;
   onRigKindHintChange: (kind: RigKind | 'auto') => void;
@@ -52,6 +60,7 @@ interface ChatSculptorPanelProps {
   ) => void;
   onBatchGenerate: (rigKind: RigKind, theme: string) => void;
   onSelectAsset: (id: string) => void;
+  onPlayAnimation: (animId: string) => void;
   onDeleteAsset: (id: string) => void;
   onExportJSON: (asset: MarsPolyV3Asset) => void;
 }
@@ -64,26 +73,38 @@ const OPENAI_PRESETS = [
 ];
 
 const STARTER_PROMPTS = [
-  'Tambahkan jubah gurun & visor bercahaya biru pada Ranger ini',
-  'Buatkan komodo api ekor 3 segmen dan duri punggung menyala',
-  'Buatkan burung hantu mekanik dengan sayap 2 segmen dan mata emas',
-  'Buatkan ksatria pasir berzirah baja dengan perisai energi di punggung',
+  'Buatkan iblis pasir bertanduk spiral (svgSweep) dan sayap berlubang simetris (svgExtrude + mirror)',
+  'Tambahkan jubah gurun & visor bercahaya biru pada model aktif ini',
+  'Buatkan burung hantu mekanik dengan sayap SVG extrude simetris dan mata emas',
+  'Buatkan ksatria pasir berhelm revolve dengan perisai energi di punggung',
+];
+
+const ANIMATION_STARTER_PROMPTS = [
+  'Bikin animasi push up yang halus dan ritmis',
+  'Bikin animasi duduk santai sambil menoleh kiri kanan',
+  'Bikin animasi melambai menyapa dengan tangan kanan',
+  'Bikin animasi menari kemenangan (victory dance)',
 ];
 
 export default function ChatSculptorPanel({
   assets,
   activeAssetId,
+  activeAssetRigKind,
+  activeAnimationName,
   messages,
   isGenerating,
+  chatMode,
   rigKindHint,
   providerConfig,
   providerPanelOpen,
+  onChatModeChange,
   onProviderPanelOpenChange,
   onProviderConfigChange,
   onRigKindHintChange,
   onSendMessage,
   onBatchGenerate,
   onSelectAsset,
+  onPlayAnimation,
   onDeleteAsset,
   onExportJSON,
 }: ChatSculptorPanelProps) {
@@ -260,30 +281,52 @@ export default function ChatSculptorPanel({
 
       {tab === 'chat' ? (
         <>
-          {/* Compact Mars Poly V4 Target Rig Bar */}
-          <div className="px-4 py-2.5 border-b border-[#222834] bg-[#11141A] flex items-center justify-between gap-2 shrink-0">
-            <span className="text-[11px] font-medium text-[#9AA6B8] whitespace-nowrap">
-              Mars Poly V4 ·{' '}
-              <span className="text-[#E59A3C]">
-                {providerConfig.provider === 'openai_compat'
-                  ? providerConfig.model || 'OpenAI-Compat'
-                  : 'Default AI'}
-              </span>
-            </span>
+          {/* Compact Mode Switcher (Model 3D vs Animasi AI) + Target Rig Bar */}
+          <div className="px-4 py-2 border-b border-[#222834] bg-[#11141A] flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-0.5 p-0.5 bg-[#0F1115] rounded-md border border-[#242B38]">
+              <button
+                type="button"
+                onClick={() => onChatModeChange('sculpt')}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  chatMode === 'sculpt'
+                    ? 'bg-[#242C3B] text-[#F8FAFC]'
+                    : 'text-[#8C98AB] hover:text-[#E8ECF2]'
+                }`}
+              >
+                Model 3D
+              </button>
+              <button
+                type="button"
+                onClick={() => onChatModeChange('animate')}
+                className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  chatMode === 'animate'
+                    ? 'bg-[#E59A3C] text-[#111318]'
+                    : 'text-[#8C98AB] hover:text-[#E8ECF2]'
+                }`}
+              >
+                Animasi AI
+              </button>
+            </div>
 
-            <select
-              aria-label="Target Rig Kind"
-              value={rigKindHint}
-              onChange={(e) => onRigKindHintChange(e.target.value as RigKind | 'auto')}
-              className="bg-[#0F1115] border border-[#262D3B] text-xs text-[#D5DDE8] rounded-md px-2.5 py-1 focus:outline-none focus:border-[#E59A3C]"
-            >
-              <option value="auto">Rig: Otomatis</option>
-              {ALL_RIG_KINDS.map((k) => (
-                <option key={k} value={k}>
-                  Rig: {V3_RIG_TAXONOMY[k].label}
-                </option>
-              ))}
-            </select>
+            {chatMode === 'sculpt' ? (
+              <select
+                aria-label="Target Rig Kind"
+                value={rigKindHint}
+                onChange={(e) => onRigKindHintChange(e.target.value as RigKind | 'auto')}
+                className="bg-[#0F1115] border border-[#262D3B] text-xs text-[#D5DDE8] rounded-md px-2 py-1 focus:outline-none focus:border-[#E59A3C] max-w-[165px]"
+              >
+                <option value="auto">Rig: Otomatis</option>
+                {ALL_RIG_KINDS.map((k) => (
+                  <option key={k} value={k}>
+                    Rig: {V3_RIG_TAXONOMY[k].label}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="text-[11px] font-mono-tabular text-[#9AA6B8] truncate">
+                {V3_RIG_TAXONOMY[activeAssetRigKind]?.label ?? activeAssetRigKind}
+              </span>
+            )}
           </div>
 
           {/* Collapsible AI Provider Config Drawer (Default Server vs OpenAI-Compatible) */}
@@ -520,6 +563,28 @@ export default function ChatSculptorPanel({
                     </button>
                   )}
 
+                  {msg.generatedAnimId && (
+                    <button
+                      type="button"
+                      onClick={() => onPlayAnimation(msg.generatedAnimId!)}
+                      className={`mt-2.5 w-full text-left px-3 py-2 rounded-lg border transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                        activeAnimationName === msg.generatedAnimId
+                          ? 'bg-[#232A38] border-[#E59A3C]/70 text-[#F8FAFC]'
+                          : 'bg-[#12151B] border-[#283040] text-[#CBD5E1] hover:border-[#3E4A60]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium text-[#F8FAFC] truncate">
+                          {msg.generatedAnimLabel || msg.generatedAnimId}
+                        </div>
+                        <div className="text-[11px] text-[#8C98AB] mt-0.5">
+                          {msg.generatedAnimMeta || 'Custom Keyframe · Klik untuk putar di 3D'}
+                        </div>
+                      </div>
+                      <Play className="w-3.5 h-3.5 text-[#E59A3C] shrink-0" />
+                    </button>
+                  )}
+
                   {msg.generatedBatchIds && msg.generatedBatchIds.length > 0 && (
                     <div className="mt-2.5 space-y-1.5">
                       {msg.generatedBatchIds.map((bid) => {
@@ -552,26 +617,32 @@ export default function ChatSculptorPanel({
             {isGenerating && (
               <div className="flex items-center gap-2 text-xs text-[#9AA6B8] px-1">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E59A3C]" />
-                <span>Menyusun Gouraud primitives Mars Poly V4 & blend normal sendi...</span>
+                <span>
+                  {chatMode === 'animate'
+                    ? 'Menyusun keyframe animasi AI untuk rig aktif...'
+                    : 'Menyusun Gouraud primitives Mars Poly V4 & blend normal sendi...'}
+                </span>
               </div>
             )}
             <div ref={messagesEndRef} />
           </div>
 
-          {/* Starter Prompt Shortcuts */}
-          {messages.length <= 2 && (
+          {/* Contextual Starter Prompt Shortcuts */}
+          {(messages.length <= 2 || chatMode === 'animate') && (
             <div className="px-4 pb-2 flex flex-wrap gap-1.5 shrink-0">
-              {STARTER_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  disabled={isGenerating}
-                  onClick={() => setInput(prompt)}
-                  className="text-left text-[11px] text-[#9AA6B8] hover:text-[#F8FAFC] bg-[#181C24] hover:bg-[#202634] border border-[#252C3A] rounded-md px-2.5 py-1.5 transition-colors cursor-pointer"
-                >
-                  {prompt}
-                </button>
-              ))}
+              {(chatMode === 'animate' ? ANIMATION_STARTER_PROMPTS : STARTER_PROMPTS).map(
+                (prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => setInput(prompt)}
+                    className="text-left text-[11px] text-[#9AA6B8] hover:text-[#F8FAFC] bg-[#181C24] hover:bg-[#202634] border border-[#252C3A] rounded-md px-2.5 py-1.5 transition-colors cursor-pointer"
+                  >
+                    {prompt}
+                  </button>
+                ),
+              )}
             </div>
           )}
 
@@ -614,15 +685,17 @@ export default function ChatSculptorPanel({
                 onChange={handleImagePick}
                 className="hidden"
               />
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isGenerating || attachedImages.length >= 3}
-                title="Unggah gambar referensi (bisa turnaround multi-sudut)"
-                className="p-2.5 rounded-lg bg-[#181C24] hover:bg-[#212734] border border-[#283040] text-[#9AA6B8] hover:text-[#F8FAFC] transition-colors shrink-0 disabled:opacity-40 cursor-pointer"
-              >
-                <ImagePlus className="w-4 h-4" />
-              </button>
+              {chatMode === 'sculpt' && (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={isGenerating || attachedImages.length >= 3}
+                  title="Unggah gambar referensi (bisa turnaround multi-sudut)"
+                  className="p-2.5 rounded-lg bg-[#181C24] hover:bg-[#212734] border border-[#283040] text-[#9AA6B8] hover:text-[#F8FAFC] transition-colors shrink-0 disabled:opacity-40 cursor-pointer"
+                >
+                  <ImagePlus className="w-4 h-4" />
+                </button>
+              )}
 
               <textarea
                 rows={2}
@@ -634,7 +707,11 @@ export default function ChatSculptorPanel({
                     handleSubmit(e);
                   }
                 }}
-                placeholder="Deskripsikan hewan baru atau revisi model aktif..."
+                placeholder={
+                  chatMode === 'animate'
+                    ? 'Minta animasi apa saja (mis. push up, duduk, hormat, salto, melambai)...'
+                    : 'Deskripsikan model baru, revisi model aktif, atau minta animasi...'
+                }
                 className="flex-1 resize-none bg-[#0F1115] border border-[#283040] focus:border-[#E59A3C] rounded-lg px-3 py-2 text-[13px] text-[#F1F5F9] placeholder-[#68758A] focus:outline-none"
               />
 

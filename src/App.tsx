@@ -2,21 +2,31 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Code2,
+  Crosshair,
   Download,
   Layers,
   Loader2,
+  Maximize2,
+  MessageSquare,
+  Move,
   Pause,
   Play,
+  RotateCw,
   SlidersHorizontal,
+  Undo2,
+  X,
 } from 'lucide-react';
 import {
   DEFAULT_AI_PROVIDER_CONFIG,
   DEFAULT_MESH_GOURAUD_SETTINGS,
   type AiProviderConfig,
+  type CustomAnimationClip,
   type GouraudTonePreset,
   type MarsPolyV3Asset,
   type MeshGouraudSettings,
   type RigKind,
+  type SelectedPrimitiveInfo,
   type V3PipelineMetrics,
   type ViewportDisplayMode,
 } from './types/marsPolyV3';
@@ -31,8 +41,14 @@ import {
   ANIMATION_LABELS,
   V3_RIG_TAXONOMY,
 } from './engine/v3RigTaxonomy';
+import {
+  applyGizmoDeltaToPrimitive,
+  type GizmoMode,
+  type GizmoTransformDelta,
+} from './engine/primitiveTransformPatch';
 import Viewport3D, { type CameraPreset } from './components/Viewport3D';
 import ChatSculptorPanel, { type ChatMessageItem } from './components/ChatSculptorPanel';
+import StudioJsonInspector from './components/StudioJsonInspector';
 import JsonBlueprintView from './components/JsonBlueprintView';
 import FormatDocsView from './components/FormatDocsView';
 
@@ -40,6 +56,7 @@ type TopTab = 'studio' | 'pack' | 'json' | 'docs';
 
 const STORAGE_KEY = 'dustforge_v3_custom_assets';
 const PROVIDER_PREFS_KEY = 'dustforge_ai_provider_prefs';
+const CUSTOM_ANIMS_STORAGE_KEY = 'dustforge_v4_custom_anims';
 
 function loadSavedCustomAssets(): MarsPolyV3Asset[] {
   try {
@@ -50,6 +67,44 @@ function loadSavedCustomAssets(): MarsPolyV3Asset[] {
   } catch {
     return [];
   }
+}
+
+function loadSavedCustomAnims(): Record<string, CustomAnimationClip[]> {
+  try {
+    const raw = localStorage.getItem(CUSTOM_ANIMS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, CustomAnimationClip[]> = {};
+    for (const [assetId, clips] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(clips)) {
+        const valid = clips.filter(
+          (c): c is CustomAnimationClip =>
+            Boolean(
+              c &&
+                typeof c === 'object' &&
+                typeof (c as CustomAnimationClip).id === 'string' &&
+                Array.isArray((c as CustomAnimationClip).keyframes) &&
+                (c as CustomAnimationClip).keyframes.length >= 2,
+            ),
+        );
+        if (valid.length > 0) out[assetId] = valid;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function mergeCustomAnims(
+  base: CustomAnimationClip[] | undefined,
+  extra: CustomAnimationClip[] | undefined,
+): CustomAnimationClip[] | undefined {
+  const map = new Map<string, CustomAnimationClip>();
+  for (const c of base ?? []) map.set(c.id, c);
+  for (const c of extra ?? []) map.set(c.id, c);
+  return map.size > 0 ? Array.from(map.values()) : undefined;
 }
 
 function loadSavedProviderPrefs(): AiProviderConfig {
@@ -91,10 +146,13 @@ const CAMERA_PRESETS: Array<{ id: CameraPreset; label: string }> = [
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<TopTab>('studio');
-  const [assets, setAssets] = useState<MarsPolyV3Asset[]>(() => [
-    ...loadSavedCustomAssets(),
-    ...V3_PRESET_ASSETS,
-  ]);
+  const [assets, setAssets] = useState<MarsPolyV3Asset[]>(() => {
+    const savedAnims = loadSavedCustomAnims();
+    return [...loadSavedCustomAssets(), ...V3_PRESET_ASSETS].map((asset) => {
+      const merged = mergeCustomAnims(asset.customAnimations, savedAnims[asset.id]);
+      return merged ? { ...asset, customAnimations: merged } : asset;
+    });
+  });
   const [activeAssetId, setActiveAssetId] = useState<string>(V3_PRESET_ASSETS[0].id);
 
   // Pack Sync state
@@ -116,7 +174,15 @@ export default function App() {
   );
   const [metrics, setMetrics] = useState<V3PipelineMetrics | null>(null);
 
-  // Chat AI Sculptor state
+  // Interactive 3D Picking + Transform Gizmo + Side-by-Side JSON Editor state
+  const [rightPanelTab, setRightPanelTab] = useState<'chat' | 'json'>('chat');
+  const [selectedPrimitive, setSelectedPrimitive] = useState<SelectedPrimitiveInfo | null>(null);
+  const [selectionNonce, setSelectionNonce] = useState(0);
+  const [gizmoMode, setGizmoMode] = useState<GizmoMode>('translate');
+  const [undoStack, setUndoStack] = useState<MarsPolyV3Asset[]>([]);
+
+  // Chat AI Sculptor & Animator state
+  const [chatMode, setChatMode] = useState<'sculpt' | 'animate'>('sculpt');
   const [rigKindHint, setRigKindHint] = useState<RigKind | 'auto'>('auto');
   const [providerConfig, setProviderConfig] = useState<AiProviderConfig>(loadSavedProviderPrefs);
   const [providerPanelOpen, setProviderPanelOpen] = useState(false);
@@ -127,7 +193,7 @@ export default function App() {
     {
       id: 'welcome',
       role: 'assistant',
-      text: 'Engine Mars Poly V4 aktif! Model low-poly Gouraud kini dilengkapi Blend Normal Sendi tetap, slider Generik Blend (normal-only), kontrol Poly & kontras Gouraud real-time, serta dukungan AI Default maupun OpenAI-Compatible.',
+      text: 'Guroud V4 aktif! Kamu bisa membentuk model 3D low-poly Gouraud atau berpindah ke mode Animasi AI untuk meminta gerakan kustom (mis. push up, duduk, melambai) yang langsung diputar di preview dan ikut terekspor ke GLB.',
     },
   ]);
 
@@ -136,11 +202,31 @@ export default function App() {
     [assets, activeAssetId],
   );
 
-  // Persist custom AI/imported assets in localStorage
+  const packAssets = useMemo(
+    () => assets.filter((a) => a.rigKind === packKind).slice(0, 5),
+    [assets, packKind],
+  );
+
+  const stageAssets = useMemo(() => {
+    if (activeTab === 'pack') {
+      return packAssets.length > 0 ? packAssets : [activeAsset];
+    }
+    return [activeAsset];
+  }, [activeTab, packAssets, activeAsset]);
+
+  // Persist custom AI/imported assets and per-asset custom animations in localStorage
   useEffect(() => {
     try {
       const custom = assets.filter((a) => a._meta?.source !== 'preset').slice(0, 24);
       localStorage.setItem(STORAGE_KEY, JSON.stringify(custom));
+
+      const animMap: Record<string, CustomAnimationClip[]> = {};
+      for (const a of assets) {
+        if (a.customAnimations && a.customAnimations.length > 0) {
+          animMap[a.id] = a.customAnimations.slice(0, 16);
+        }
+      }
+      localStorage.setItem(CUSTOM_ANIMS_STORAGE_KEY, JSON.stringify(animMap));
     } catch {
       // ignore quota error
     }
@@ -172,19 +258,62 @@ export default function App() {
   const currentRigKind: RigKind = activeTab === 'pack' ? packKind : activeAsset.rigKind;
   const availableAnims = V3_RIG_TAXONOMY[currentRigKind]?.animations ?? ['idle'];
 
+  const activeCustomClips = useMemo(() => {
+    const map = new Map<string, CustomAnimationClip>();
+    for (const a of stageAssets) {
+      for (const clip of a.customAnimations ?? []) {
+        if (!map.has(clip.id)) map.set(clip.id, clip);
+      }
+    }
+    return Array.from(map.values());
+  }, [stageAssets]);
+
+  const activeCustomClip = useMemo(
+    () => activeCustomClips.find((c) => c.id === animationName) ?? null,
+    [activeCustomClips, animationName],
+  );
+
   useEffect(() => {
-    if (!availableAnims.includes(animationName)) {
+    const isBuiltIn = availableAnims.includes(animationName);
+    const isCustom = activeCustomClips.some((c) => c.id === animationName);
+    if (!isBuiltIn && !isCustom) {
       setAnimationName(V3_RIG_TAXONOMY[currentRigKind]?.defaultAnimation ?? 'idle');
     }
-  }, [currentRigKind, availableAnims, animationName]);
+  }, [currentRigKind, availableAnims, activeCustomClips, animationName]);
 
-  // Keyboard shortcut 'H' to collapse/expand bottom viewport dock
+  // Clear selection when switching to a different asset
+  useEffect(() => {
+    setSelectedPrimitive((prev) => (prev && prev.assetId === activeAssetId ? prev : null));
+  }, [activeAssetId]);
+
+  // Keyboard shortcuts: H (dock), G/R/S (gizmo), Esc (deselect), Ctrl+Z (undo)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.key === 'h' || e.key === 'H') {
+      const lower = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && lower === 'z') {
+        e.preventDefault();
+        setUndoStack((prev) => {
+          if (prev.length === 0) return prev;
+          const snapshot = prev[prev.length - 1];
+          setAssets((cur) => cur.map((a) => (a.id === snapshot.id ? snapshot : a)));
+          setActiveAssetId(snapshot.id);
+          return prev.slice(0, -1);
+        });
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (lower === 'h') {
         setDockExpanded((prev) => !prev);
+      } else if (lower === 'g' || lower === 'w') {
+        setGizmoMode('translate');
+      } else if (lower === 'r' || lower === 'e') {
+        setGizmoMode('rotate');
+      } else if (lower === 's') {
+        setGizmoMode('scale');
+      } else if (e.key === 'Escape') {
+        setSelectedPrimitive(null);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -244,6 +373,118 @@ export default function App() {
       return;
     }
 
+    const isAnimateIntent =
+      chatMode === 'animate' ||
+      (images.length === 0 &&
+        /\b(animasi|animation|push[\s-]?up|sit[\s-]?up|squat|hormat|salute|melambai|menari|joget|salto|backflip|duduk|tarian)\b/i.test(
+          text,
+        ) &&
+        !/\b(buatkan\s+model|model\s+3d|tambahkan\s+(jubah|topi|pedang|perisai|armor|sayap|ekor|tanduk|visor|helm|tas|senjata)|ubah\s+warna|ganti\s+warna)\b/i.test(
+          text,
+        ));
+
+    if (isAnimateIntent) {
+      try {
+        const taxonomyBones = (V3_RIG_TAXONOMY[activeAsset.rigKind]?.parts ?? []).map((p) => p.part);
+        const primitiveBones = activeAsset.primitives.map((p) => p.part).filter(Boolean);
+        const boneNames = Array.from(new Set([...taxonomyBones, ...primitiveBones]));
+
+        const resp = await fetch('/api/chat-animate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: text,
+            asset: {
+              id: activeAsset.id,
+              nameId: activeAsset.nameId,
+              rigKind: activeAsset.rigKind,
+              boneNames,
+            },
+            existingAnimations: (activeAsset.customAnimations ?? []).map((c) => ({
+              id: c.id,
+              label: c.label,
+            })),
+            history: messages.slice(-4).map((m) => ({ role: m.role, text: m.text })),
+            providerConfig:
+              providerConfig.provider === 'openai_compat'
+                ? providerConfig
+                : { provider: 'gemini' },
+          }),
+        });
+
+        const data = (await resp.json()) as {
+          error?: string;
+          reply?: string;
+          animation?: CustomAnimationClip;
+        };
+
+        if (!resp.ok || data.error) {
+          throw new Error(data.error || `Server error (${resp.status})`);
+        }
+
+        if (
+          !data.animation ||
+          !data.animation.id ||
+          !Array.isArray(data.animation.keyframes) ||
+          data.animation.keyframes.length < 2
+        ) {
+          throw new Error('Respons AI tidak mengandung keyframe animasi yang valid.');
+        }
+
+        const builtIns = V3_RIG_TAXONOMY[activeAsset.rigKind]?.animations ?? [];
+        const safeId = builtIns.includes(data.animation.id)
+          ? `custom_${data.animation.id}`
+          : data.animation.id;
+
+        const clip: CustomAnimationClip = {
+          ...data.animation,
+          id: safeId,
+        };
+
+        setAssets((prev) =>
+          prev.map((a) => {
+            if (a.id !== activeAsset.id) return a;
+            const prevClips = a.customAnimations ?? [];
+            const exists = prevClips.some((c) => c.id === clip.id);
+            const nextClips = exists
+              ? prevClips.map((c) => (c.id === clip.id ? clip : c))
+              : [...prevClips, clip];
+            return { ...a, customAnimations: nextClips };
+          }),
+        );
+
+        setAnimationName(clip.id);
+        setPlaying(true);
+
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a_${Date.now()}`,
+            role: 'assistant',
+            text:
+              data.reply ||
+              `Animasi "${clip.label}" berhasil dibuat dan langsung diputar pada ${activeAsset.nameId}.`,
+            generatedAnimId: clip.id,
+            generatedAnimLabel: clip.label,
+            generatedAnimMeta: `${clip.duration.toFixed(1)}s · ${clip.keyframes.length} kf`,
+          },
+        ]);
+      } catch (err) {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `e_${Date.now()}`,
+            role: 'assistant',
+            text: err instanceof Error ? err.message : 'Gagal membuat animasi AI.',
+            error: true,
+          },
+        ]);
+      } finally {
+        setIsGenerating(false);
+      }
+      return;
+    }
+
     try {
       const resp = await fetch('/api/chat-sculpt', {
         method: 'POST',
@@ -252,6 +493,7 @@ export default function App() {
           message: text,
           rigKindHint,
           currentAsset: activeAsset,
+          selectedPrimitive,
           history: messages.slice(-4).map((m) => ({ role: m.role, text: m.text })),
           images: images.map((i) => ({ mimeType: i.mimeType, data: i.data })),
           providerConfig:
@@ -420,12 +662,71 @@ export default function App() {
   };
 
   const handleApplyEditedAsset = (updated: MarsPolyV3Asset) => {
+    setUndoStack((prev) => [...prev.slice(-19), activeAsset]);
     setAssets((prev) => {
       const exists = prev.some((a) => a.id === updated.id);
       if (exists) return prev.map((a) => (a.id === updated.id ? updated : a));
       return [updated, ...prev];
     });
     setActiveAssetId(updated.id);
+  };
+
+  const handleSelectPrimitiveFrom3D = (info: SelectedPrimitiveInfo | null) => {
+    setSelectedPrimitive(info);
+    if (info) {
+      setSelectionNonce((n) => n + 1);
+      if (activeTab === 'studio') {
+        setRightPanelTab('json');
+      }
+    }
+  };
+
+  const handleSelectPrimitiveIndex = (index: number | null) => {
+    if (index === null || index < 0 || index >= activeAsset.primitives.length) {
+      setSelectedPrimitive(null);
+      return;
+    }
+    const prim = activeAsset.primitives[index];
+    const sketchId =
+      prim.kind === 'svgExtrude' || prim.kind === 'svgRevolve'
+        ? prim.sketchId
+        : prim.kind === 'svgSweep'
+          ? prim.profileId || prim.pathSketchId
+          : undefined;
+    setSelectedPrimitive({
+      assetId: activeAsset.id,
+      primitiveIndex: index,
+      part: prim.part,
+      kind: prim.kind,
+      id: prim.id,
+      sketchId,
+    });
+  };
+
+  const handleCommitGizmoTransform = (primitiveIndex: number, delta: GizmoTransformDelta) => {
+    const targetPrim = activeAsset.primitives[primitiveIndex];
+    if (!targetPrim) return;
+    const patched = applyGizmoDeltaToPrimitive(targetPrim, delta);
+    if (patched === targetPrim) return;
+
+    setUndoStack((prev) => [...prev.slice(-19), activeAsset]);
+    const nextPrimitives = activeAsset.primitives.map((p, i) =>
+      i === primitiveIndex ? patched : p,
+    );
+    const updatedAsset: MarsPolyV3Asset = {
+      ...activeAsset,
+      primitives: nextPrimitives,
+    };
+    setAssets((prev) => prev.map((a) => (a.id === updatedAsset.id ? updatedAsset : a)));
+  };
+
+  const handleUndoTransform = () => {
+    if (undoStack.length === 0) return;
+    const snapshot = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    setAssets((prev) => prev.map((a) => (a.id === snapshot.id ? snapshot : a)));
+    setActiveAssetId(snapshot.id);
+    flashNotice('Perubahan terakhir diurungkan');
   };
 
   const handleDeleteAsset = (id: string) => {
@@ -438,17 +739,23 @@ export default function App() {
     });
   };
 
-  const packAssets = useMemo(
-    () => assets.filter((a) => a.rigKind === packKind).slice(0, 5),
-    [assets, packKind],
-  );
-
-  const stageAssets = useMemo(() => {
-    if (activeTab === 'pack') {
-      return packAssets.length > 0 ? packAssets : [activeAsset];
+  const handleDeleteCustomAnim = (animId: string) => {
+    const targetIds = new Set(stageAssets.map((a) => a.id));
+    setAssets((prev) =>
+      prev.map((a) => {
+        if (!targetIds.has(a.id) || !a.customAnimations?.length) return a;
+        const nextClips = a.customAnimations.filter((c) => c.id !== animId);
+        return {
+          ...a,
+          customAnimations: nextClips.length > 0 ? nextClips : undefined,
+        };
+      }),
+    );
+    if (animationName === animId) {
+      setAnimationName(V3_RIG_TAXONOMY[currentRigKind]?.defaultAnimation ?? 'idle');
     }
-    return [activeAsset];
-  }, [activeTab, packAssets, activeAsset]);
+    flashNotice('Animasi kustom dihapus');
+  };
 
   return (
     <div className="h-screen w-screen flex flex-col bg-[#0F1115] text-[#E8ECF2] overflow-hidden">
@@ -511,11 +818,23 @@ export default function App() {
                 assets={stageAssets}
                 meshSettings={meshSettings}
                 animationName={animationName}
+                activeCustomClip={activeCustomClip}
                 playing={playing}
                 speed={speed}
                 displayMode={displayMode}
                 cameraPreset={cameraPreset}
                 cameraPresetVersion={cameraPresetVersion}
+                selectedPrimitiveIndex={
+                  activeTab === 'studio' ? (selectedPrimitive?.primitiveIndex ?? null) : null
+                }
+                gizmoMode={gizmoMode}
+                gizmoEnabled={activeTab === 'studio'}
+                onSelectPrimitive={
+                  activeTab === 'studio' ? handleSelectPrimitiveFrom3D : undefined
+                }
+                onCommitGizmoTransform={
+                  activeTab === 'studio' ? handleCommitGizmoTransform : undefined
+                }
                 onMetricsUpdate={setMetrics}
               />
 
@@ -567,6 +886,64 @@ export default function App() {
 
                 {dockExpanded && (
                   <div className="bg-[#141820]/96 border border-[#252D3C] rounded-xl px-3.5 py-2.5 shadow-xl space-y-2 max-w-full">
+                    {/* Active 3D Object Transform Gizmo Controls (Translate / Rotate / Scale + Undo) */}
+                    {activeTab === 'studio' && selectedPrimitive && (
+                      <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 pb-2 border-b border-[#1F2533] text-[11px]">
+                        <span className="flex items-center gap-1.5 font-mono-tabular text-[#FBBF24] whitespace-nowrap">
+                          <Crosshair className="w-3 h-3" />#{selectedPrimitive.primitiveIndex} ·{' '}
+                          {selectedPrimitive.kind} · {selectedPrimitive.part}
+                        </span>
+
+                        <div className="flex items-center gap-0.5 p-0.5 bg-[#0F1115] rounded-md border border-[#232A38]">
+                          {(
+                            [
+                              { id: 'translate', label: 'Geser (G)', icon: Move },
+                              { id: 'rotate', label: 'Putar (R)', icon: RotateCw },
+                              { id: 'scale', label: 'Skala (S)', icon: Maximize2 },
+                            ] as const
+                          ).map((gm) => {
+                            const Icon = gm.icon;
+                            return (
+                              <button
+                                key={gm.id}
+                                type="button"
+                                onClick={() => setGizmoMode(gm.id)}
+                                className={`flex items-center gap-1 px-2 py-0.5 rounded font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                  gizmoMode === gm.id
+                                    ? 'bg-[#E59A3C] text-[#111318]'
+                                    : 'text-[#8C98AB] hover:text-[#F8FAFC]'
+                                }`}
+                              >
+                                <Icon className="w-3 h-3" />
+                                {gm.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {undoStack.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleUndoTransform}
+                            title="Urungkan perubahan terakhir (Ctrl+Z)"
+                            className="flex items-center gap-1 px-2 py-0.5 text-[#D5DDE8] bg-[#1C222E] hover:bg-[#262E3E] border border-[#2C3546] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          >
+                            <Undo2 className="w-3 h-3" />
+                            Undo
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => setSelectedPrimitive(null)}
+                          title="Lepas seleksi (Esc)"
+                          className="p-1 text-[#8C98AB] hover:text-[#F8FAFC] rounded transition-colors cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+
                     {/* Compact Mars Poly V4 Sliders: Poly Density + Fixed Joint Blend + Generic Blend Slider + Gouraud Tone */}
                     {meshPanelOpen && (
                       <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 pb-2 border-b border-[#1F2533] text-[11px]">
@@ -699,7 +1076,7 @@ export default function App() {
                         {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                       </button>
 
-                      <div className="flex items-center gap-1 p-0.5 bg-[#0F1115] rounded-md border border-[#232A38]">
+                      <div className="flex flex-wrap items-center gap-1 p-0.5 bg-[#0F1115] rounded-md border border-[#232A38]">
                         {availableAnims.map((anim) => (
                           <button
                             key={anim}
@@ -717,6 +1094,46 @@ export default function App() {
                             {ANIMATION_LABELS[anim] ?? anim}
                           </button>
                         ))}
+                        {activeCustomClips.map((clip) => {
+                          const isSelected = animationName === clip.id;
+                          return (
+                            <div
+                              key={clip.id}
+                              className={`flex items-center rounded transition-colors shrink-0 ${
+                                isSelected
+                                  ? 'bg-[#E59A3C] text-[#111318]'
+                                  : 'bg-[#171C27] text-[#F5D09B] border border-[#E59A3C]/30 hover:border-[#E59A3C]/70'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setAnimationName(clip.id);
+                                  setPlaying(true);
+                                }}
+                                title={`${clip.label} (${clip.duration.toFixed(1)}s · ${clip.keyframes.length} kf)`}
+                                className="pl-2.5 pr-1 py-1 text-xs font-medium whitespace-nowrap cursor-pointer"
+                              >
+                                {clip.label}
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Hapus animasi ${clip.label}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleDeleteCustomAnim(clip.id);
+                                }}
+                                className={`pr-1.5 pl-0.5 py-1 rounded-r transition-colors cursor-pointer ${
+                                  isSelected
+                                    ? 'text-[#111318]/75 hover:text-[#111318]'
+                                    : 'text-[#8C98AB] hover:text-[#FCA5A5]'
+                                }`}
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          );
+                        })}
                       </div>
 
                       <button
@@ -831,32 +1248,94 @@ export default function App() {
               </div>
             </div>
 
-            {/* Right Docked AI Chat Sculptor Panel (shown in Studio Chat tab) */}
+            {/* Right Docked Studio Panel: Switch cleanly between AI Chat & Live JSON Editor */}
             {activeTab === 'studio' && (
-              <div className="w-[380px] xl:w-[420px] shrink-0 h-full">
-                <ChatSculptorPanel
-                  assets={assets}
-                  activeAssetId={activeAsset.id}
-                  messages={messages}
-                  isGenerating={isGenerating}
-                  rigKindHint={rigKindHint}
-                  providerConfig={providerConfig}
-                  providerPanelOpen={providerPanelOpen}
-                  onProviderPanelOpenChange={setProviderPanelOpen}
-                  onProviderConfigChange={setProviderConfig}
-                  onRigKindHintChange={setRigKindHint}
-                  onSendMessage={handleSendMessage}
-                  onBatchGenerate={handleBatchGenerate}
-                  onSelectAsset={(id) => {
-                    setActiveAssetId(id);
-                    const found = assets.find((a) => a.id === id);
-                    if (found) {
-                      setAnimationName(V3_RIG_TAXONOMY[found.rigKind]?.defaultAnimation ?? 'idle');
-                    }
-                  }}
-                  onDeleteAsset={handleDeleteAsset}
-                  onExportJSON={handleExportJSON}
-                />
+              <div className="w-[400px] xl:w-[440px] shrink-0 h-full flex flex-col border-l border-[#222834] bg-[#13161D]">
+                <div className="h-10 px-3 border-b border-[#1E2430] bg-[#101319] flex items-center justify-between gap-2 shrink-0">
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setRightPanelTab('chat')}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        rightPanelTab === 'chat'
+                          ? 'bg-[#1D2330] text-[#F8FAFC]'
+                          : 'text-[#8C98AB] hover:text-[#E8ECF2]'
+                      }`}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                      AI Chat
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRightPanelTab('json')}
+                      className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        rightPanelTab === 'json'
+                          ? 'bg-[#1D2330] text-[#F8FAFC]'
+                          : 'text-[#8C98AB] hover:text-[#E8ECF2]'
+                      }`}
+                    >
+                      <Code2 className="w-3.5 h-3.5" />
+                      JSON Editor
+                    </button>
+                  </div>
+
+                  {undoStack.length > 0 && rightPanelTab === 'json' && (
+                    <button
+                      type="button"
+                      onClick={handleUndoTransform}
+                      title="Urungkan perubahan (Ctrl+Z)"
+                      className="flex items-center gap-1 px-2 py-1 text-[11px] text-[#9AA6B8] hover:text-[#F8FAFC] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Undo2 className="w-3 h-3" />
+                      Undo
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex-1 min-h-0 overflow-hidden">
+                  {rightPanelTab === 'chat' ? (
+                    <ChatSculptorPanel
+                      assets={assets}
+                      activeAssetId={activeAsset.id}
+                      activeAssetRigKind={activeAsset.rigKind}
+                      activeAnimationName={animationName}
+                      messages={messages}
+                      isGenerating={isGenerating}
+                      chatMode={chatMode}
+                      rigKindHint={rigKindHint}
+                      providerConfig={providerConfig}
+                      providerPanelOpen={providerPanelOpen}
+                      onChatModeChange={setChatMode}
+                      onProviderPanelOpenChange={setProviderPanelOpen}
+                      onProviderConfigChange={setProviderConfig}
+                      onRigKindHintChange={setRigKindHint}
+                      onSendMessage={handleSendMessage}
+                      onBatchGenerate={handleBatchGenerate}
+                      onSelectAsset={(id) => {
+                        setActiveAssetId(id);
+                        const found = assets.find((a) => a.id === id);
+                        if (found) {
+                          setAnimationName(V3_RIG_TAXONOMY[found.rigKind]?.defaultAnimation ?? 'idle');
+                        }
+                      }}
+                      onPlayAnimation={(animId) => {
+                        setAnimationName(animId);
+                        setPlaying(true);
+                      }}
+                      onDeleteAsset={handleDeleteAsset}
+                      onExportJSON={handleExportJSON}
+                    />
+                  ) : (
+                    <StudioJsonInspector
+                      asset={activeAsset}
+                      meshSettings={meshSettings}
+                      selectedPrimitive={selectedPrimitive}
+                      selectionNonce={selectionNonce}
+                      onSelectPrimitiveIndex={handleSelectPrimitiveIndex}
+                      onApplyAsset={handleApplyEditedAsset}
+                    />
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -864,6 +1343,8 @@ export default function App() {
           <JsonBlueprintView
             asset={activeAsset}
             meshSettings={meshSettings}
+            selectedPrimitive={selectedPrimitive}
+            onSelectPrimitiveIndex={handleSelectPrimitiveIndex}
             onApplyAsset={handleApplyEditedAsset}
             onExportJSON={handleExportJSON}
             onExportGLB={handleExportGLB}

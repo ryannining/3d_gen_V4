@@ -6,15 +6,29 @@ import {
   type MarsPolyV3Asset,
   type MarsPrimitive,
   type MeshGouraudSettings,
+  type SelectedPrimitiveInfo,
   type V3PipelineMetrics,
   type ViewportDisplayMode,
 } from '../types/marsPolyV3';
 import {
+  applyGouraudGradient,
   buildMarsPrimitiveGeometry,
   normalizeMarsPrimitive,
   resolveGouraudColors,
   resolvePrimitiveShading,
+  sanitizeBufferGeometry,
 } from './gouraudPrimitives';
+import {
+  applyTransformToGeometry,
+  buildSketchMap,
+  buildSvgExtrudeGeometry,
+  buildSvgRevolveGeometry,
+  buildSvgSweepGeometry,
+  evaluateModifierPrimitive,
+  isModifierPrimitive,
+  isSvgCadGeometryPrimitive,
+  type EvaluatedCadItem,
+} from './svgCadCompiler';
 import { applyV3NormalPostProcess } from './v3NormalPostProcess';
 import { V3_RIG_TAXONOMY, type PivotAnchor } from './v3RigTaxonomy';
 
@@ -35,10 +49,13 @@ export interface CompiledV3Rig {
   detailMeshes: Array<{
     mesh: THREE.Mesh;
     edgeLines: THREE.LineSegments;
+    selectLines: THREE.LineSegments;
     gouraudMat: THREE.MeshLambertMaterial;
     partMat: THREE.MeshLambertMaterial;
     wireMat: THREE.MeshBasicMaterial;
     isEmissive: boolean;
+    primitiveIndex: number;
+    originPrimitiveIndex?: number;
   }>;
   emissiveHandles: EmissiveLightHandle[];
   skeletonHelper: THREE.SkeletonHelper;
@@ -135,122 +152,6 @@ function computePivotFromBounds(box: THREE.Box3, anchor: PivotAnchor): THREE.Vec
   }
 }
 
-function scaleAndShiftPrimitive(p: MarsPrimitive, scale: number, shiftY: number): MarsPrimitive {
-  switch (p.kind) {
-    case 'ellipsoid':
-      return {
-        ...p,
-        cx: p.cx * scale,
-        cy: p.cy * scale + shiftY,
-        cz: p.cz * scale,
-        rx: p.rx * scale,
-        ry: p.ry * scale,
-        rz: p.rz * scale,
-      };
-    case 'cylinder':
-      return {
-        ...p,
-        x0: p.x0 * scale,
-        y0: p.y0 * scale + shiftY,
-        z0: p.z0 * scale,
-        x1: p.x1 * scale,
-        y1: p.y1 * scale + shiftY,
-        z1: p.z1 * scale,
-        rBot: p.rBot * scale,
-        rTop: p.rTop * scale,
-      };
-    case 'cone':
-      return {
-        ...p,
-        x0: p.x0 * scale,
-        y0: p.y0 * scale + shiftY,
-        z0: p.z0 * scale,
-        x1: p.x1 * scale,
-        y1: p.y1 * scale + shiftY,
-        z1: p.z1 * scale,
-        r: p.r * scale,
-      };
-    case 'lathe':
-      return {
-        ...p,
-        cx: (p.cx ?? 0) * scale,
-        cz: (p.cz ?? 0) * scale,
-        rings: p.rings.map((r) => ({
-          ...r,
-          y: r.y * scale + shiftY,
-          rx: r.rx * scale,
-          rz: (r.rz ?? r.rx) * scale,
-        })),
-      };
-    case 'taperedBox':
-      return {
-        ...p,
-        cx: p.cx * scale,
-        y0: p.y0 * scale + shiftY,
-        cz: p.cz * scale,
-        wBot: p.wBot * scale,
-        dBot: p.dBot * scale,
-        wTop: p.wTop * scale,
-        dTop: p.dTop * scale,
-        h: p.h * scale,
-      };
-    case 'tube':
-      return {
-        ...p,
-        points: p.points.map((pt) => ({
-          ...pt,
-          x: pt.x * scale,
-          y: pt.y * scale + shiftY,
-          z: pt.z * scale,
-          rx: (pt.rx ?? pt.r ?? 0.02) * scale,
-          rz: (pt.rz ?? pt.rx ?? pt.r ?? 0.02) * scale,
-        })),
-      };
-    case 'box':
-      return {
-        ...p,
-        cx: p.cx * scale,
-        cy: p.cy * scale + shiftY,
-        cz: p.cz * scale,
-        sx: p.sx * scale,
-        sy: p.sy * scale,
-        sz: p.sz * scale,
-      };
-    case 'beveledBox':
-      return {
-        ...p,
-        cx: p.cx * scale,
-        cy: p.cy * scale + shiftY,
-        cz: p.cz * scale,
-        sx: p.sx * scale,
-        sy: p.sy * scale,
-        sz: p.sz * scale,
-        bevel: (p.bevel ?? 0.01) * scale,
-      };
-    case 'frond':
-      return {
-        ...p,
-        x0: p.x0 * scale,
-        y0: p.y0 * scale + shiftY,
-        z0: p.z0 * scale,
-        length: p.length * scale,
-        width: p.width * scale,
-        arch: (p.arch ?? 0.1) * scale,
-      };
-    case 'extrude':
-      return {
-        ...p,
-        cx: (p.cx ?? 0) * scale,
-        cy: (p.cy ?? 0) * scale + shiftY,
-        cz: (p.cz ?? 0) * scale,
-        depth: p.depth * scale,
-        bevel: (p.bevel ?? 0.01) * scale,
-      };
-    default:
-      return p;
-  }
-}
-
 function applyToneAndContrast(
   prim: MarsPrimitive,
   tonePreset: GouraudTonePreset,
@@ -321,74 +222,245 @@ export function compileV3Asset(
   const rootSpec = taxonomy.parts[0];
   const scale = Number.isFinite(asset.voxelScale) && asset.voxelScale > 0 ? asset.voxelScale : 1.0;
 
-  // 0. Defensively normalize every primitive (self-heals malformed/aliased LLM or legacy JSON)
+  // 0. Defensively normalize every primitive while preserving its exact 0-based JSON array index
   const rawList = Array.isArray(asset.primitives) ? asset.primitives : [];
-  const normalizedPrimitives: MarsPrimitive[] = [];
-  for (const rawP of rawList) {
-    const clean = normalizeMarsPrimitive(rawP, rootSpec.part);
-    if (clean) normalizedPrimitives.push(clean);
+  const normalizedEntries: Array<{ prim: MarsPrimitive; rawIndex: number }> = [];
+  for (let rawIndex = 0; rawIndex < rawList.length; rawIndex++) {
+    const clean = normalizeMarsPrimitive(rawList[rawIndex], rootSpec.part);
+    if (clean) normalizedEntries.push({ prim: clean, rawIndex });
   }
-  if (normalizedPrimitives.length === 0) {
-    normalizedPrimitives.push({
-      kind: 'box',
-      part: rootSpec.part,
-      cx: 0,
-      cy: 0.25,
-      cz: 0,
-      sx: 0.5,
-      sy: 0.5,
-      sz: 0.5,
-      color: '#94A3B8',
-      shading: 'flat',
+  if (normalizedEntries.length === 0) {
+    normalizedEntries.push({
+      rawIndex: 0,
+      prim: {
+        kind: 'box',
+        part: rootSpec.part,
+        cx: 0,
+        cy: 0.25,
+        cz: 0,
+        sx: 0.5,
+        sy: 0.5,
+        sz: 0.5,
+        color: '#94A3B8',
+        shading: 'flat',
+      },
     });
   }
 
-  // 1. Pre-build temporary geometries to compute exact ground alignment & per-part bounding boxes
-  const rawGeos = normalizedPrimitives.map((p) => buildMarsPrimitiveGeometry(p, cfg.polyScale));
+  // 1. Parse 2D SVG sketches and evaluate all Hybrid Mars V4 + SVG-CAD + Modifier primitives
+  //    in author space so mirror planes, copy offsets, and radial array centers stay exact!
+  const sketchMap = buildSketchMap(asset.sketches, cfg.polyScale);
+  const evaluatedItems: EvaluatedCadItem[] = [];
+  const registryById = new Map<string, EvaluatedCadItem[]>();
+
+  const registerItem = (item: EvaluatedCadItem) => {
+    evaluatedItems.push(item);
+    if (item.id) {
+      const list = registryById.get(item.id) ?? [];
+      list.push(item);
+      registryById.set(item.id, list);
+    }
+    if (item.groupId) {
+      const list = registryById.get(item.groupId) ?? [];
+      list.push(item);
+      registryById.set(item.groupId, list);
+    }
+  };
+
+  const MAX_TOTAL_MESHES = 220;
+
+  for (const { prim, rawIndex } of normalizedEntries) {
+    if (evaluatedItems.length >= MAX_TOTAL_MESHES) break;
+
+    if (isModifierPrimitive(prim)) {
+      const generated = evaluateModifierPrimitive(prim, registryById, rawIndex);
+      for (const item of generated) {
+        if (evaluatedItems.length >= MAX_TOTAL_MESHES) {
+          item.geo.dispose();
+          break;
+        }
+        registerItem(item);
+      }
+      continue;
+    }
+
+    const shading = resolvePrimitiveShading(prim);
+    let geo: THREE.BufferGeometry;
+    let sketchId: string | undefined;
+    try {
+      if (isSvgCadGeometryPrimitive(prim)) {
+        if (prim.kind === 'svgExtrude') {
+          sketchId = prim.sketchId;
+          geo = buildSvgExtrudeGeometry(prim, sketchMap);
+        } else if (prim.kind === 'svgSweep') {
+          sketchId = prim.profileId || prim.pathSketchId;
+          geo = buildSvgSweepGeometry(prim, sketchMap, cfg.polyScale);
+        } else {
+          sketchId = prim.sketchId;
+          geo = buildSvgRevolveGeometry(prim, sketchMap, cfg.polyScale);
+        }
+      } else {
+        geo = buildMarsPrimitiveGeometry(prim, cfg.polyScale);
+        if (prim.transform) {
+          geo.computeBoundingBox();
+          const c = new THREE.Vector3();
+          if (geo.boundingBox && !geo.boundingBox.isEmpty()) geo.boundingBox.getCenter(c);
+          applyTransformToGeometry(geo, prim.transform, undefined, undefined, undefined, [
+            c.x,
+            c.y,
+            c.z,
+          ]);
+        }
+      }
+    } catch {
+      geo = new THREE.BoxGeometry(0.12, 0.12, 0.12);
+    }
+
+    sanitizeBufferGeometry(geo);
+    if (shading === 'flat' && geo.index) {
+      const flatGeo = geo.toNonIndexed();
+      geo.dispose();
+      geo = flatGeo;
+    }
+    geo.computeVertexNormals();
+    sanitizeBufferGeometry(geo);
+
+    registerItem({
+      geo,
+      part: prim.part,
+      color: prim.color,
+      topColor: prim.topColor,
+      botColor: prim.botColor,
+      shading,
+      emissive: Boolean(prim.emissive),
+      emissiveAnim: prim.emissiveAnim,
+      id: prim.id,
+      groupId: prim.groupId,
+      sourceKind: prim.kind,
+      primitiveIndex: rawIndex,
+      sketchId,
+    });
+  }
+
+  if (evaluatedItems.length === 0) {
+    const fallbackGeo = new THREE.BoxGeometry(0.4, 0.4, 0.4).toNonIndexed();
+    fallbackGeo.translate(0, 0.2, 0);
+    fallbackGeo.computeVertexNormals();
+    registerItem({
+      geo: fallbackGeo,
+      part: rootSpec.part,
+      color: '#94A3B8',
+      shading: 'flat',
+      emissive: false,
+      sourceKind: 'box',
+      primitiveIndex: 0,
+    });
+  }
+
+  // 2. Compute exact ground alignment across ALL evaluated geometries (including SVG-CAD & modifiers)
   const totalBox = new THREE.Box3();
-  for (const g of rawGeos) {
-    g.computeBoundingBox();
-    if (isFiniteBox3(g.boundingBox)) totalBox.union(g.boundingBox);
+  for (const item of evaluatedItems) {
+    item.geo.computeBoundingBox();
+    if (isFiniteBox3(item.geo.boundingBox)) totalBox.union(item.geo.boundingBox);
   }
   const shiftY = isFiniteBox3(totalBox) ? -totalBox.min.y * scale : 0;
-  for (const g of rawGeos) g.dispose();
-
-  const scaledPrimitives = normalizedPrimitives.map((p) => scaleAndShiftPrimitive(p, scale, shiftY));
 
   interface StagedPrim {
-    dp: MarsPrimitive;
-    tintedPrim: MarsPrimitive;
+    dp: {
+      kind: MarsPrimitive['kind'];
+      emissive?: boolean;
+      emissiveAnim?: MarsPrimitive['emissiveAnim'];
+      color: string;
+    };
+    tintedPrim: {
+      color: string;
+      topColor?: string;
+      botColor?: string;
+      emissive?: boolean;
+      emissiveAnim?: MarsPrimitive['emissiveAnim'];
+    };
     geo: THREE.BufferGeometry;
     partName: string;
     isEmissive: boolean;
     isFlat: boolean;
     baseColor: THREE.Color;
+    primitiveIndex: number;
+    originPrimitiveIndex?: number;
+    id?: string;
+    sketchId?: string;
   }
 
   const partBoxes = new Map<string, THREE.Box3>();
   const stagedPrims: StagedPrim[] = [];
   const overallBox = new THREE.Box3();
 
-  for (const dp of scaledPrimitives) {
-    const isEmissive = Boolean(dp.emissive);
-    const isFlat = resolvePrimitiveShading(dp) === 'flat';
-    const tintedPrim = applyToneAndContrast(dp, cfg.tonePreset, cfg.gouraudContrast);
-    const geo = buildMarsPrimitiveGeometry(tintedPrim, cfg.polyScale);
-    geo.computeBoundingBox();
-    if (isFiniteBox3(geo.boundingBox)) {
-      overallBox.union(geo.boundingBox);
-      const ex = partBoxes.get(dp.part);
-      if (ex) ex.union(geo.boundingBox);
-      else partBoxes.set(dp.part, geo.boundingBox.clone());
+  for (const item of evaluatedItems) {
+    const geo = item.geo;
+    if (Math.abs(scale - 1) > 1e-5) {
+      geo.scale(scale, scale, scale);
     }
+    if (Math.abs(shiftY) > 1e-5) {
+      geo.translate(0, shiftY, 0);
+    }
+
+    const isFlat = item.shading === 'flat';
+    if (isFlat && geo.index) {
+      const nonIdx = geo.toNonIndexed();
+      geo.dispose();
+      item.geo = nonIdx;
+    }
+    const finalGeo = item.geo;
+    finalGeo.computeVertexNormals();
+    sanitizeBufferGeometry(finalGeo);
+
+    const tinted = applyToneAndContrast(
+      {
+        kind: 'box',
+        part: item.part,
+        cx: 0,
+        cy: 0,
+        cz: 0,
+        sx: 0.1,
+        sy: 0.1,
+        sz: 0.1,
+        color: item.color,
+        topColor: item.topColor,
+        botColor: item.botColor,
+        emissive: item.emissive,
+        emissiveAnim: item.emissiveAnim,
+      },
+      cfg.tonePreset,
+      cfg.gouraudContrast,
+    );
+
+    // Apply fresh Gouraud vertex colors (preserving custom ring colors if non-tinted, otherwise world-aligned vertical gradient)
+    applyGouraudGradient(finalGeo, tinted.color, tinted.topColor, tinted.botColor);
+    finalGeo.computeBoundingBox();
+
+    if (isFiniteBox3(finalGeo.boundingBox)) {
+      overallBox.union(finalGeo.boundingBox);
+      const ex = partBoxes.get(item.part);
+      if (ex) ex.union(finalGeo.boundingBox);
+      else partBoxes.set(item.part, finalGeo.boundingBox.clone());
+    }
+
     stagedPrims.push({
-      dp,
-      tintedPrim,
-      geo,
-      partName: dp.part,
-      isEmissive,
+      dp: {
+        kind: item.sourceKind,
+        emissive: item.emissive,
+        emissiveAnim: item.emissiveAnim,
+        color: item.color,
+      },
+      tintedPrim: tinted,
+      geo: finalGeo,
+      partName: item.part,
+      isEmissive: item.emissive,
       isFlat,
-      baseColor: new THREE.Color(tintedPrim.color || '#E2E8F0'),
+      baseColor: new THREE.Color(tinted.color || '#E2E8F0'),
+      primitiveIndex: item.primitiveIndex,
+      originPrimitiveIndex: item.originPrimitiveIndex,
+      id: item.id,
+      sketchId: item.sketchId,
     });
   }
 
@@ -486,7 +558,11 @@ export function compileV3Asset(
         isEmissive: s.isEmissive,
         isFlat: s.isFlat,
         preserveHardEdges:
-          s.isFlat || s.dp.kind === 'box' || s.dp.kind === 'beveledBox' || s.dp.kind === 'taperedBox',
+          s.isFlat ||
+          s.dp.kind === 'box' ||
+          s.dp.kind === 'beveledBox' ||
+          s.dp.kind === 'taperedBox' ||
+          s.dp.kind === 'svgExtrude',
       })),
       {
         jointRadius: 0.048 * scale,
@@ -521,6 +597,12 @@ export function compileV3Asset(
     color: 0x0b0e14,
     transparent: true,
     opacity: 0.36,
+  });
+  const sharedSelectEdgeMat = new THREE.LineBasicMaterial({
+    color: 0xfbbf24,
+    transparent: true,
+    opacity: 0.96,
+    depthTest: false,
   });
 
   let totalTris = 0;
@@ -558,6 +640,16 @@ export function compileV3Asset(
     m.name = `${targetBoneName}_${s.dp.kind}`;
     m.castShadow = true;
     m.receiveShadow = true;
+    const pickInfo: SelectedPrimitiveInfo = {
+      assetId: asset.id,
+      primitiveIndex: s.primitiveIndex,
+      originPrimitiveIndex: s.originPrimitiveIndex,
+      part: targetBoneName,
+      kind: s.dp.kind,
+      id: s.id,
+      sketchId: s.sketchId,
+    };
+    m.userData.pickInfo = pickInfo;
 
     // Subtle crisp low-poly edge overlay for 'gouraud_edges' inspection mode
     const edgesGeo = new THREE.EdgesGeometry(s.geo, 22);
@@ -566,15 +658,25 @@ export function compileV3Asset(
     edgeLines.raycast = () => {};
     m.add(edgeLines);
 
+    // Reusable amber highlight overlay when user clicks this 3D primitive (shares edgesGeo)
+    const selectLines = new THREE.LineSegments(edgesGeo, sharedSelectEdgeMat);
+    selectLines.visible = false;
+    selectLines.renderOrder = 16;
+    selectLines.raycast = () => {};
+    m.add(selectLines);
+
     bone.add(m);
 
     detailMeshes.push({
       mesh: m,
       edgeLines,
+      selectLines,
       gouraudMat: dGouraud,
       partMat: dPartMat,
       wireMat: dWireMat,
       isEmissive: s.isEmissive,
+      primitiveIndex: s.primitiveIndex,
+      originPrimitiveIndex: s.originPrimitiveIndex,
     });
 
     const idx = s.geo.index;
@@ -648,6 +750,27 @@ export function applyViewportDisplayMode(rig: CompiledV3Rig, mode: ViewportDispl
   }
 }
 
+export function applySelectedPrimitiveHighlight(
+  rig: CompiledV3Rig,
+  selectedPrimitiveIndex: number | null,
+): void {
+  for (const d of rig.detailMeshes) {
+    const isDirect =
+      selectedPrimitiveIndex !== null && d.primitiveIndex === selectedPrimitiveIndex;
+    d.selectLines.visible = isDirect;
+
+    if (!d.isEmissive) {
+      if (isDirect) {
+        d.gouraudMat.emissive.set('#E59A3C');
+        d.gouraudMat.emissiveIntensity = 0.28;
+      } else {
+        d.gouraudMat.emissive.set('#000000');
+        d.gouraudMat.emissiveIntensity = 0;
+      }
+    }
+  }
+}
+
 export function disposeCompiledV3Rig(rig: CompiledV3Rig): void {
   const edgeMats = new Set<THREE.Material>();
   for (const d of rig.detailMeshes) {
@@ -655,6 +778,9 @@ export function disposeCompiledV3Rig(rig: CompiledV3Rig): void {
     d.edgeLines.geometry.dispose();
     if (d.edgeLines.material instanceof THREE.Material) {
       edgeMats.add(d.edgeLines.material);
+    }
+    if (d.selectLines.material instanceof THREE.Material) {
+      edgeMats.add(d.selectLines.material);
     }
     d.gouraudMat.dispose();
     d.partMat.dispose();

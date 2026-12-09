@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { RigKind } from '../types/marsPolyV3';
+import type { CustomAnimationClip, RigKind } from '../types/marsPolyV3';
 import type { CompiledV3Rig } from './v3AutoRigger';
 import { V3_RIG_TAXONOMY } from './v3RigTaxonomy';
 
@@ -360,7 +360,95 @@ export function evaluateV3Pose(kind: RigKind, anim: string, p: number): PoseFram
   return { rootPos, rootRot, parts };
 }
 
-export function getClipDuration(anim: string): number {
+function safeVec3(v?: [number, number, number]): [number, number, number] {
+  if (!Array.isArray(v) || v.length < 3) return [0, 0, 0];
+  return [
+    Number.isFinite(v[0]) ? v[0] : 0,
+    Number.isFinite(v[1]) ? v[1] : 0,
+    Number.isFinite(v[2]) ? v[2] : 0,
+  ];
+}
+
+function lerpVec3(
+  a: [number, number, number],
+  b: [number, number, number],
+  u: number,
+): [number, number, number] {
+  return [
+    a[0] + (b[0] - a[0]) * u,
+    a[1] + (b[1] - a[1]) * u,
+    a[2] + (b[2] - a[2]) * u,
+  ];
+}
+
+/**
+ * Evaluates a CustomAnimationClip at normalized phase `p` (0..1) using Hermite smoothstep
+ * interpolation across keyframes so AI-generated moves (push-ups, sit, dance, wave, etc.)
+ * feel fluid and seamless.
+ */
+export function evaluateCustomAnimationPose(
+  clip: CustomAnimationClip,
+  phase: number,
+): PoseFrame {
+  const kfs = Array.isArray(clip.keyframes) ? clip.keyframes : [];
+  if (kfs.length === 0) {
+    return { rootPos: [0, 0, 0], rootRot: [0, 0, 0], parts: {} };
+  }
+  if (kfs.length === 1) {
+    return {
+      rootPos: safeVec3(kfs[0].rootPos),
+      rootRot: safeVec3(kfs[0].rootRot),
+      parts: kfs[0].parts ?? {},
+    };
+  }
+
+  const p = THREE.MathUtils.clamp(Number.isFinite(phase) ? phase : 0, 0, 1);
+
+  // Locate surrounding keyframes k0 <= p <= k1
+  let idx0 = 0;
+  let idx1 = kfs.length - 1;
+  if (p <= kfs[0].t) {
+    idx0 = 0;
+    idx1 = 0;
+  } else if (p >= kfs[kfs.length - 1].t) {
+    idx0 = kfs.length - 1;
+    idx1 = kfs.length - 1;
+  } else {
+    for (let i = 0; i < kfs.length - 1; i++) {
+      if (p >= kfs[i].t && p <= kfs[i + 1].t) {
+        idx0 = i;
+        idx1 = i + 1;
+        break;
+      }
+    }
+  }
+
+  const kf0 = kfs[idx0];
+  const kf1 = kfs[idx1];
+  const dt = Math.max(1e-5, kf1.t - kf0.t);
+  const rawU = idx0 === idx1 ? 0 : THREE.MathUtils.clamp((p - kf0.t) / dt, 0, 1);
+  // Smoothstep easing for natural acceleration/deceleration between key poses
+  const u = rawU * rawU * (3 - 2 * rawU);
+
+  const rootPos = lerpVec3(safeVec3(kf0.rootPos), safeVec3(kf1.rootPos), u);
+  const rootRot = lerpVec3(safeVec3(kf0.rootRot), safeVec3(kf1.rootRot), u);
+
+  const parts: RotMap = {};
+  const partKeys = new Set<string>([
+    ...Object.keys(kf0.parts ?? {}),
+    ...Object.keys(kf1.parts ?? {}),
+  ]);
+  for (const key of partKeys) {
+    parts[key] = lerpVec3(safeVec3(kf0.parts?.[key]), safeVec3(kf1.parts?.[key]), u);
+  }
+
+  return { rootPos, rootRot, parts };
+}
+
+export function getClipDuration(anim: string, customClip?: CustomAnimationClip): number {
+  if (customClip && Number.isFinite(customClip.duration) && customClip.duration > 0.1) {
+    return customClip.duration;
+  }
   switch (anim) {
     case 'run':
     case 'skitter':
@@ -385,16 +473,28 @@ export function getClipDuration(anim: string): number {
 }
 
 /**
- * Applies a V3 animation frame directly to a CompiledV3Rig (zero allocation in render loop).
+ * Applies a V4/V3 animation frame (built-in procedural OR custom AI keyframe clip)
+ * directly to a CompiledV3Rig.
  */
 export function applyV3AnimationFrame(
   rig: CompiledV3Rig,
   animName: string,
   elapsedSec: number,
+  externalCustomClip?: CustomAnimationClip | null,
 ): void {
-  const dur = getClipDuration(animName);
-  const phase = ((elapsedSec % dur) + dur) % dur / dur;
-  const pose = evaluateV3Pose(rig.asset.rigKind, animName, phase);
+  const customClip =
+    (externalCustomClip && externalCustomClip.id === animName ? externalCustomClip : undefined) ??
+    rig.asset.customAnimations?.find((c) => c.id === animName);
+
+  const dur = getClipDuration(animName, customClip);
+  const phase =
+    customClip && customClip.loop === false
+      ? THREE.MathUtils.clamp(elapsedSec / dur, 0, 1)
+      : (((elapsedSec % dur) + dur) % dur) / dur;
+
+  const pose = customClip
+    ? evaluateCustomAnimationPose(customClip, phase)
+    : evaluateV3Pose(rig.asset.rigKind, animName, phase);
   const sc = rig.heightScale;
 
   if (pose.rootPos) {
@@ -426,60 +526,93 @@ export function applyV3AnimationFrame(
 const _tmpEuler = new THREE.Euler(0, 0, 0, 'XYZ');
 const _tmpQuat = new THREE.Quaternion();
 
+function bakePoseClip(params: {
+  name: string;
+  duration: number;
+  rig: CompiledV3Rig;
+  sampleCount: number;
+  evalPose: (phase: number) => PoseFrame;
+}): THREE.AnimationClip {
+  const { name, duration, rig, sampleCount, evalPose } = params;
+  const sc = rig.heightScale;
+  const times: number[] = [];
+  const rootPosVals: number[] = [];
+  const rootQuatVals: number[] = [];
+  const partBuffers = new Map<string, number[]>();
+
+  for (const partName of rig.boneMap.keys()) {
+    partBuffers.set(partName, []);
+  }
+
+  for (let i = 0; i <= sampleCount; i++) {
+    const phase = i / sampleCount;
+    times.push(phase * duration);
+    const pose = evalPose(phase);
+
+    const rp = pose.rootPos ?? [0, 0, 0];
+    rootPosVals.push(rp[0] * sc, rp[1] * sc, rp[2] * sc);
+
+    const rr = pose.rootRot ?? [0, 0, 0];
+    _tmpEuler.set(rr[0], rr[1], rr[2], 'XYZ');
+    _tmpQuat.setFromEuler(_tmpEuler);
+    rootQuatVals.push(_tmpQuat.x, _tmpQuat.y, _tmpQuat.z, _tmpQuat.w);
+
+    for (const [partName, buf] of partBuffers.entries()) {
+      const pr = pose.parts[partName] ?? [0, 0, 0];
+      _tmpEuler.set(pr[0], pr[1], pr[2], 'XYZ');
+      _tmpQuat.setFromEuler(_tmpEuler);
+      buf.push(_tmpQuat.x, _tmpQuat.y, _tmpQuat.z, _tmpQuat.w);
+    }
+  }
+
+  const tracks: THREE.KeyframeTrack[] = [
+    new THREE.VectorKeyframeTrack('Root.position', times, rootPosVals),
+    new THREE.QuaternionKeyframeTrack('Root.quaternion', times, rootQuatVals),
+  ];
+
+  for (const [partName, buf] of partBuffers.entries()) {
+    tracks.push(new THREE.QuaternionKeyframeTrack(`${partName}.quaternion`, times, buf));
+  }
+
+  const clip = new THREE.AnimationClip(name, duration, tracks);
+  clip.optimize();
+  return clip;
+}
+
 /**
- * Bakes all shared V3 animations for the asset's `rigKind` into genuine `THREE.AnimationClip`s
- * targeting the real THREE.Bone skeleton for `.glb` export (Unity / Godot / Unreal / Three.js).
+ * Bakes all shared V4/V3 animations for the asset's `rigKind` PLUS any AI-generated
+ * `customAnimations` into genuine `THREE.AnimationClip`s targeting the real THREE.Bone
+ * skeleton for `.glb` export (Unity / Godot / Unreal / Three.js).
  */
 export function bakeV3AnimationClips(rig: CompiledV3Rig): THREE.AnimationClip[] {
   const taxonomy = V3_RIG_TAXONOMY[rig.asset.rigKind] ?? V3_RIG_TAXONOMY.prop_static;
   const clips: THREE.AnimationClip[] = [];
-  const sampleCount = 20;
-  const sc = rig.heightScale;
 
   for (const animName of taxonomy.animations) {
-    const dur = getClipDuration(animName);
-    const times: number[] = [];
-    const rootPosVals: number[] = [];
-    const rootQuatVals: number[] = [];
-    const partBuffers = new Map<string, number[]>();
+    clips.push(
+      bakePoseClip({
+        name: animName,
+        duration: getClipDuration(animName),
+        rig,
+        sampleCount: 20,
+        evalPose: (phase) => evaluateV3Pose(rig.asset.rigKind, animName, phase),
+      }),
+    );
+  }
 
-    for (const partName of rig.boneMap.keys()) {
-      partBuffers.set(partName, []);
+  if (Array.isArray(rig.asset.customAnimations)) {
+    for (const custom of rig.asset.customAnimations) {
+      if (!custom?.id || !Array.isArray(custom.keyframes) || custom.keyframes.length === 0) continue;
+      clips.push(
+        bakePoseClip({
+          name: custom.id,
+          duration: getClipDuration(custom.id, custom),
+          rig,
+          sampleCount: 28,
+          evalPose: (phase) => evaluateCustomAnimationPose(custom, phase),
+        }),
+      );
     }
-
-    for (let i = 0; i <= sampleCount; i++) {
-      const phase = i / sampleCount;
-      times.push(phase * dur);
-      const pose = evaluateV3Pose(rig.asset.rigKind, animName, phase);
-
-      const rp = pose.rootPos ?? [0, 0, 0];
-      rootPosVals.push(rp[0] * sc, rp[1] * sc, rp[2] * sc);
-
-      const rr = pose.rootRot ?? [0, 0, 0];
-      _tmpEuler.set(rr[0], rr[1], rr[2], 'XYZ');
-      _tmpQuat.setFromEuler(_tmpEuler);
-      rootQuatVals.push(_tmpQuat.x, _tmpQuat.y, _tmpQuat.z, _tmpQuat.w);
-
-      for (const [partName, buf] of partBuffers.entries()) {
-        const pr = pose.parts[partName] ?? [0, 0, 0];
-        _tmpEuler.set(pr[0], pr[1], pr[2], 'XYZ');
-        _tmpQuat.setFromEuler(_tmpEuler);
-        buf.push(_tmpQuat.x, _tmpQuat.y, _tmpQuat.z, _tmpQuat.w);
-      }
-    }
-
-    const tracks: THREE.KeyframeTrack[] = [
-      new THREE.VectorKeyframeTrack('Root.position', times, rootPosVals),
-      new THREE.QuaternionKeyframeTrack('Root.quaternion', times, rootQuatVals),
-    ];
-
-    for (const [partName, buf] of partBuffers.entries()) {
-      tracks.push(new THREE.QuaternionKeyframeTrack(`${partName}.quaternion`, times, buf));
-    }
-
-    const clip = new THREE.AnimationClip(animName, dur, tracks);
-    clip.optimize();
-    clips.push(clip);
   }
 
   return clips;
