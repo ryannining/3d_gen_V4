@@ -1,0 +1,6 @@
+{
+  "name": "DustForge — AI Low-Poly RPG Asset Pipeline",
+  "description": "Automated Dust3D-based AI 3D asset pipeline generating low-poly RPG creatures from node-edge skeletons with automatic rigging, shared animations, and GLB export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
